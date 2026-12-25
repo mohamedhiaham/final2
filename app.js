@@ -193,6 +193,7 @@ const REQUEST_STATUSES = ['review', 'open', 'assigned', 'done', 'rejected', 'can
 const NURSE_STATUSES = ['pending', 'approved', 'rejected'];
 const RELATIONS = ['self', 'parent', 'child', 'spouse', 'other'];
 const GENDERS = ['male', 'female'];
+const AVAILABILITY = ['av_6h', 'av_24h', 'av_general'];
 const FILE_KEYS = ['idFront', 'idBack', 'license', 'crim'];
 const NOTIFICATION_TYPES = [
   'nt_accepted', 'nt_newRequest', 'nt_cancelled', 'nt_newNurse', 'nt_status',
@@ -240,7 +241,7 @@ function cleanAdmin(a) {
   const phone = cleanPhone(cleanText(a.phone, 20));
   if (!id || !pass || !(USERNAME_PATTERN.test(username) || PHONE_PATTERN.test(username))) return null;
   return {
-    id, name: cleanText(a.name, 80) || 'Administrator',
+    id, name: cleanText(a.name, 80) || 'Administrator', role: a.role === 'admin' ? 'admin' : 'supervisor',
     phone: PHONE_PATTERN.test(phone) ? phone : '',
     dob: cleanDate(a.dob), username, pass,
     createdAt: cleanNumber(a.createdAt, 0)
@@ -258,7 +259,7 @@ function cleanUser(u) {
     id, name, phone, pass,
     first: cleanText(u.first, 80), last: cleanText(u.last, 80),
     email: EMAIL_PATTERN.test(email) ? email : '',
-    dob: cleanDate(u.dob), gender: pick(u.gender, GENDERS, ''), rel: pick(u.rel, RELATIONS, ''),
+    age: Math.min(120, Math.max(0, Math.round(cleanNumber(u.age, u.dob ? ageFromDate(u.dob) : 0)))), gender: pick(u.gender, GENDERS, ''), rel: pick(u.rel, RELATIONS, ''),
     location: cleanPoint(u.location), photo: cleanPhoto(u.photo)
   };
 }
@@ -292,6 +293,8 @@ function cleanNurse(n) {
     crimBlocked,
     createdAt: cleanNumber(n.createdAt, 0),
     status: pick(n.status, NURSE_STATUSES, 'pending'),
+    paid: Math.max(0, cleanNumber(n.paid, 0)),
+    availability: (Array.isArray(n.availability) ? n.availability : []).filter(v => AVAILABILITY.includes(v)),
     photo: cleanPhoto(n.photo),
     location,
     zoneId: zoneInfo ? zoneInfo.zone.id : cleanText(n.zoneId, 40),
@@ -320,7 +323,7 @@ function cleanRequest(r) {
   return {
     id, userId, patientName, needs, urgency,
     age: Math.min(120, Math.max(0, Math.round(cleanNumber(r.age, 0)))),
-    dob: cleanDate(r.dob), date: cleanDate(r.date),
+    date: cleanDate(r.date), time: /^\d\d:\d\d$/.test(r.time) ? r.time : '', assignedAt: cleanNumber(r.assignedAt, 0),
     visitType: pick(r.visitType, VISIT_TYPES, 'v_home'),
     gps,
     addressNote: cleanText(r.addressNote, 200), otherNeed: cleanText(r.otherNeed, 200),
@@ -347,6 +350,7 @@ function cleanNotification(n) {
   if (p.nurse) params.nurse = cleanText(p.nurse, 80);
   if (URGENCIES.includes(p.urgency)) params.urgency = p.urgency;
   if (REQUEST_STATUSES.includes(p.status)) params.status = p.status;
+  if (cleanId(p.requestId)) params.requestId = cleanId(p.requestId);
   if (p.zoneId) params.zoneId = cleanText(p.zoneId, 40);
   const readBy = (Array.isArray(n.readBy) ? n.readBy : []).map(key => cleanText(key, 40)).filter(Boolean).slice(0, 30);
   return { id, audience, type, params, createdAt: cleanNumber(n.createdAt, 0), readBy };
@@ -355,13 +359,16 @@ function cleanNotification(n) {
 function normalizeDb(raw) {
   const data = raw && typeof raw === 'object' ? raw : {};
   const list = value => (Array.isArray(value) ? value : []);
-  return {
+  const out = {
+    bank: cleanText(data.bank, 600),
     admins: list(data.admins).map(cleanAdmin).filter(Boolean),
     users: list(data.users).map(cleanUser).filter(Boolean),
     nurses: list(data.nurses).map(cleanNurse).filter(Boolean),
     requests: list(data.requests).map(cleanRequest).filter(Boolean),
     notifications: list(data.notifications).map(cleanNotification).filter(Boolean).slice(0, 200)
   };
+  if (out.admins.length && !out.admins.some(a => a.role === 'admin')) [...out.admins].sort((a, b) => a.createdAt - b.createdAt)[0].role = 'admin';
+  return out;
 }
 
 let db = normalizeDb(readStore(DB_KEY));
@@ -379,12 +386,12 @@ function loadLatest() {
 
 async function ensureBootstrapAdmin() {
   loadLatest();
-  if (db.admins.some(a => a.username.toLowerCase() === BOOTSTRAP_ADMIN.username.toLowerCase())) return;
+  if (db.admins.length) return;
   let pass;
   try { pass = await makePassword(BOOTSTRAP_ADMIN.password); } catch (error) { console.error(error); return; }
   loadLatest();
-  if (db.admins.some(a => a.username.toLowerCase() === BOOTSTRAP_ADMIN.username.toLowerCase())) return;
-  db.admins.push({ id: newId(), name: 'Administrator', phone: '', dob: '', username: BOOTSTRAP_ADMIN.username, pass, createdAt: Date.now() });
+  if (db.admins.length) return;
+  db.admins.push({ id: newId(), role: 'admin', name: 'Administrator', phone: '', dob: '', username: BOOTSTRAP_ADMIN.username, pass, createdAt: Date.now() });
   saveDb();
 }
 
@@ -423,7 +430,7 @@ function currentAdmin() {
   return db.admins.find(admin => admin.id === session.id) || null;
 }
 function requireRole(role) {
-  if (session && session.role === role) return true;
+  if (session && session.role === role && (role !== 'admin' || currentAdmin())) return true;
   toast(t('e_denied'));
   return false;
 }
@@ -486,9 +493,46 @@ function setDensity(mode) {
   if (radio) radio.checked = true;
 }
 
-const MENU_VIEWS = ['request', 'orders', 'inbox'];
+const MENU_VIEWS = ['request', 'orders', 'inbox', 'bank'];
+
+function isOwner() { return currentAdmin()?.role === 'admin'; }
+// 20% of accepted and completed cases; suspended when a case's commission is unpaid 24h after acceptance.
+function commission(nurse) {
+  let total = 0, suspended = false;
+  db.requests.filter(r => r.nurseId === nurse.id && (r.status === 'assigned' || r.status === 'done'))
+    .sort((a, b) => a.assignedAt - b.assignedAt).forEach(r => {
+      total += r.price.total * 0.2;
+      if (total > nurse.paid && r.assignedAt && Date.now() - r.assignedAt > 86400000) suspended = true;
+    });
+  return { balance: Math.max(0, total - nurse.paid), suspended };
+}
+function isSuspended() { return session?.role === 'nurse' && Boolean(currentProfile()) && commission(currentProfile()).suspended; }
+function renderBank() {
+  const nurse = session?.role === 'nurse' ? currentProfile() : null;
+  $('#bankText').textContent = db.bank || t('bankEmpty');
+  $('#bankDue').textContent = nurse ? t('commission') + ': ' + formatEgp(commission(nurse).balance) + (isSuspended() ? ' — ' + t('suspended') : '') : '';
+  $('#bankForm').hidden = !isOwner();
+  if (isOwner()) $('#bankForm').elements.bank.value = db.bank;
+  $('#bankBack').dataset.go = session?.role === 'admin' ? 'admin' : 'inbox';
+}
+$('#goBank').addEventListener('click', () => go('bank'));
+$('#bankForm').addEventListener('submit', event => {
+  event.preventDefault();
+  loadLatest();
+  if (!isOwner()) return;
+  db.bank = cleanText(event.target.elements.bank.value, 600);
+  saveDb(); renderBank(); toast(t('saved'));
+});
+setInterval(() => {
+  if (session?.role !== 'nurse') return;
+  loadLatest();
+  if (isSuspended() && currentView !== 'bank') go('bank'); else render();
+  const nurse = currentProfile();
+  if (nurse) capturePosition(point => saveNurseLocation(nurse, point), () => {});
+}, 60000);
 
 function go(viewName) {
+  if (isSuspended()) viewName = 'bank';
   closeDrawer();
   toggleNotifPanel(false);
   $$('.view').forEach(view => view.classList.remove('active'));
@@ -500,6 +544,7 @@ function go(viewName) {
   render();
 }
 function render() {
+  if (currentView === 'bank') renderBank();
   if (currentView === 'orders') renderOrders();
   if (currentView === 'inbox') renderInbox();
   if (currentView === 'admin') renderAdmin();
@@ -540,7 +585,7 @@ function updateLoginForm() {
   const role = radioValue('role');
   $('#identLabel').textContent = t(method === 'phone' ? 'phoneL' : 'emailL');
   $('#identInput').type = method === 'phone' ? 'tel' : 'email';
-  $('#goSignup').hidden = role !== 'client';
+  $('#goSignup').hidden = false;
 }
 
 $('#loginForm').addEventListener('change', event => {
@@ -595,6 +640,7 @@ $('#loginForm').addEventListener('submit', event => {
 });
 
 $('#goSignup').addEventListener('click', () => {
+  if (radioValue('role') === 'nurse') { pendingLogin = ''; startNurseRegistration(''); return; }
   $('#signupForm').reset();
   $('#signupError').textContent = '';
   go('signup');
@@ -621,18 +667,18 @@ $('#signupForm').addEventListener('submit', event => {
     const name = cleanText(f.fullName.value, 80);
     const phone = cleanPhone(f.phone.value);
     const email = cleanText(f.email.value, 254).toLowerCase();
-    if (!name || !phone || !f.dob.value || !f.gender.value) { error.textContent = t('e_req'); return; }
+    if (!name || !phone || !f.age.value || !f.gender.value) { error.textContent = t('e_req'); return; }
     if (name.length < 2) { error.textContent = t('e_name'); return; }
     if (!PHONE_PATTERN.test(phone)) { error.textContent = t('e_phone'); return; }
     if (email && !EMAIL_PATTERN.test(email)) { error.textContent = t('e_email'); return; }
-    if (!isBirthDate(f.dob.value, 0) || !GENDERS.includes(f.gender.value)) { error.textContent = t('e_date'); return; }
+    if (!(Number(f.age.value) >= 0 && Number(f.age.value) <= 120) || !GENDERS.includes(f.gender.value)) { error.textContent = t('e_date'); return; }
     if (db.users.some(u => u.phone === phone)) { error.textContent = t('e_dupPhone'); return; }
     if (email && db.users.some(u => u.email === email)) { error.textContent = t('e_dupEmail'); return; }
     if (!checkNewPassword(form, error)) return;
     let pass;
     try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
     error.textContent = '';
-    const account = { id: newId(), name, phone, email, dob: f.dob.value, gender: f.gender.value, pass };
+    const account = { id: newId(), name, phone, email, age: Number(f.age.value), gender: f.gender.value, pass };
     form.reset();
     refreshPasswordForms();
     finishRegistration(account, phone);
@@ -988,9 +1034,6 @@ function openRequestForm() {
   $('#requestError').textContent = '';
   updatePriceBox();
 }
-$('#requestForm').elements.dob.addEventListener('change', event => {
-  $('#requestForm').elements.age.value = event.target.value ? ageFromDate(event.target.value) : '';
-});
 $('#otherNeedBox').addEventListener('change', event => { $('#otherNeedText').hidden = !event.target.checked; });
 $('#gpsButton').addEventListener('click', () => capturePlace(requestPlace));
 
@@ -1006,9 +1049,9 @@ $('#requestForm').addEventListener('submit', event => {
   const method = radioValue('pay');
   const visitType = pick(f.visitType.value, VISIT_TYPES, 'v_home');
 
-  if (!patientName || !f.dob.value || !f.date.value) { error.textContent = t('e_req'); return; }
+  if (!patientName || !f.age.value || !f.date.value) { error.textContent = t('e_req'); return; }
   if (patientName.length < 2) { error.textContent = t('e_name'); return; }
-  if (!isBirthDate(f.dob.value, 0) || !isVisitDate(f.date.value)) { error.textContent = t('e_date'); return; }
+  if (!(Number(f.age.value) >= 0 && Number(f.age.value) <= 120) || !isVisitDate(f.date.value)) { error.textContent = t('e_date'); return; }
   if (!URGENCIES.includes(urgency) || !PAY_METHODS.includes(method) || !VISIT_TYPES.includes(visitType)) { error.textContent = t('e_req'); return; }
   if (!requestPlace.point) { error.textContent = t('e_gps'); return; }
   if (!needs.length || needs.some(key => !Object.keys(PRICES).includes(key)) || (needs.includes('n_other') && !otherNeed)) { error.textContent = t('e_need'); return; }
@@ -1021,7 +1064,7 @@ $('#requestForm').addEventListener('submit', event => {
   error.textContent = '';
   const request = {
     id: newId(), userId: session.id, patientName,
-    age: ageFromDate(f.dob.value), dob: f.dob.value, urgency, date: f.date.value, visitType,
+    age: Math.round(Number(f.age.value)), urgency, date: f.date.value, time: f.time.value, visitType,
     gps: requestPlace.point, addressNote: cleanText(f.addressNote.value, 200), needs, otherNeed,
     price: priceOf(needs, urgency), payment, status: 'review', nurseId: null, createdAt: Date.now()
   };
@@ -1073,7 +1116,7 @@ function submitRequest(request) {
   loadLatest();
   if (window.TNNGeo) window.TNNGeo.classifyRequestLocation(request);
   db.requests.unshift(request);
-  pushNotification({ role: 'nurse' }, 'nt_newRequest', { patient: request.patientName, urgency: request.urgency, zoneId: request.zoneId });
+  pushNotification({ role: 'nurse' }, 'nt_newRequest', { patient: request.patientName, urgency: request.urgency, zoneId: request.zoneId, requestId: request.id });
   notifyAdminOfStatus(request);
   saveDb();
   playSound('submit');
@@ -1099,7 +1142,7 @@ function orderRows(request) {
   return [
     ['orderRef', '#' + request.id.slice(0, 6).toUpperCase()],
     ['colPatient', request.patientName + ' (' + request.age + ')'],
-    ['visitDate', request.date + ' · ' + t(request.urgency)],
+    ['visitDate', request.date + ' ' + request.time + ' · ' + t(request.urgency)],
     ['visitNature', t(request.visitType)],
     ['colNeeds', needsText(request)],
     ['zoneLabel', localizedZoneName(request.zoneId)],
@@ -1176,7 +1219,7 @@ function orderCard(request) {
     (request.status === 'open' ? '<div class="radar"><i></i><i></i></div>' : '') +
     '<h4>' + escapeHtml(request.patientName) + ' <small>(' + escapeHtml(request.age) + ')</small></h4>' +
     '<p>' + t(request.visitType) + ' · ' + escapeHtml(needsText(request)) + '</p>' +
-    '<p>' + t(request.urgency) + ' · ' + escapeHtml(request.date) + ' · ' + escapeHtml(localizedZoneName(request.zoneId)) + '</p>' +
+    '<p>' + t(request.urgency) + ' · ' + escapeHtml(request.date + ' ' + request.time) + ' · ' + escapeHtml(localizedZoneName(request.zoneId)) + '</p>' +
     '<p>💰 ' + formatEgp(request.price.total) + ' · ' + paymentLabel(request) + '</p>' +
     (ended ? '<span class="badge ' + escapeHtml(request.status) + '">' + t('s_' + request.status) + '</span>' : timeline(request)) +
     (statusLine ? '<p><b>' + statusLine + '</b></p>' : '') +
@@ -1331,6 +1374,7 @@ async function finishNurseRegistration(f, error) {
   let pass;
   try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
   loadLatest();
+  if (db.nurses.some(n => n.phone === cleanPhone(f.phone.value))) { error.textContent = t('e_dupNurse'); return; }
   const now = Date.now();
   const skipped = !nurseFiles.crim && nurseCrimSkipped;
   const nurse = {
@@ -1348,6 +1392,8 @@ async function finishNurseRegistration(f, error) {
     crimBlocked: false,
     createdAt: now,
     status: 'pending',
+    paid: 0,
+    availability: $$('input[name="avail"]:checked').map(b => b.value),
     location: null,
     zoneId: '',
     governorateId: '',
@@ -1381,7 +1427,7 @@ function inboxCard(item, actions) {
     (request.status === 'open' ? '<div class="radar"><i></i><i></i></div>' : '') +
     '<h4>' + escapeHtml(request.patientName) + ' <small>(' + escapeHtml(request.age) + ')</small></h4>' +
     '<p>' + t(request.visitType) + ' · ' + escapeHtml(needsText(request)) + '</p>' +
-    '<p>' + t(request.urgency) + ' · ' + escapeHtml(request.date) + ' · ' + escapeHtml(localizedZoneName(request.zoneId)) + escapeHtml(distText) + '</p>' +
+    '<p>' + t(request.urgency) + ' · ' + escapeHtml(request.date + ' ' + request.time) + ' · ' + escapeHtml(localizedZoneName(request.zoneId)) + escapeHtml(distText) + '</p>' +
     mapLink(request) +
     nursePayLine(request) +
     scopeBadge +
@@ -1421,7 +1467,7 @@ function renderInbox() {
   const mine = db.requests.filter(r => r.nurseId === nurse.id && r.status !== 'open');
 
   const cards = [
-    ...openRanked.map(item => inboxCard(item, '<br><button class="btn" data-accept="' + escapeHtml(item.request.id) + '">' + t('accept') + '</button>')),
+    ...openRanked.map((item, i) => (i && openRanked[i - 1].request.zoneId === item.request.zoneId ? '' : '<h3>' + escapeHtml(localizedZoneName(item.request.zoneId)) + '</h3>') + inboxCard(item, '<br><button class="btn" data-accept="' + escapeHtml(item.request.id) + '">' + t('accept') + '</button>')),
     ...mine.map(r => inboxCard(r, r.status === 'assigned' ? '<br><button class="btn" data-done="' + escapeHtml(r.id) + '">' + t('complete') + '</button>' : ''))
   ];
   $('#inboxList').innerHTML = cards.join('') || '<p class="hint">' + t('none') + '</p>';
@@ -1431,6 +1477,8 @@ $('#inboxList').addEventListener('click', event => {
   const acceptId = event.target.dataset.accept;
   const doneId = event.target.dataset.done;
   if (!acceptId && !doneId || !requireRole('nurse')) return;
+  loadLatest();
+  if (isSuspended()) { go('bank'); return; }
 
   loadLatest();
   const nurse = currentProfile();
@@ -1440,7 +1488,7 @@ $('#inboxList').addEventListener('click', event => {
     if (nurse.status !== 'approved') { toast(t('notApproved')); return; }
     if (nurse.crimBlocked) { toast(t('crimBlockedBanner')); return; }
     const request = db.requests.find(r => r.id === acceptId);
-    if (request && request.status === 'open') {
+    if (request && request.status === 'open' && window.TNNGeo.rankOpenRequestsForNurse(db, nurse).some(i => i.request.id === acceptId)) {
       request.status = 'assigned';
       request.nurseId = nurse.id;
       request.assignedAt = Date.now();
@@ -1470,14 +1518,14 @@ function requestRow(r) {
         '<button class="ghost" data-req-reject="' + escapeHtml(r.id) + '">' + t('reject') + '</button>'
       : '');
   return '<tr><td>' + escapeHtml(r.patientName) + '</td><td>' + escapeHtml(needsText(r)) + '</td><td>' +
-    escapeHtml(r.date) + ' · ' + t(r.urgency) + '</td><td>' + formatEgp(r.price.total) + '</td><td>' +
+    escapeHtml(r.date + ' ' + r.time) + ' · ' + t(r.urgency) + '</td><td>' + formatEgp(r.price.total) + '</td><td>' +
     methodLabel(r.payment.method) + ' · ' + paymentLabel(r) + '</td><td>' +
     (r.nurseId ? escapeHtml(nurseName(r.nurseId)) : '—') + '</td><td><span class="badge ' + escapeHtml(r.status) + '">' +
     t('s_' + r.status) + '</span></td><td>' + buttons + '</td></tr>';
 }
 function nurseRow(n) {
   const docs = Object.values(n.files).filter(Boolean).length + '/4' + (n.crimSkipped && !n.files.crim ? ' (' + t('skippedCrim') + ')' : '');
-  const buttons = '<button class="ghost" data-detail-nurse="' + escapeHtml(n.id) + '">' + t('details') + '</button>' +
+  const buttons = (isOwner() ? '' : '<span hidden>') + '<button class="ghost" data-topup="' + escapeHtml(n.id) + '">' + t('topup') + ' (' + formatEgp(commission(n).balance) + ')</button>' + (isOwner() ? '' : '</span>') + '<button class="ghost" data-detail-nurse="' + escapeHtml(n.id) + '">' + t('details') + '</button>' +
     (n.status !== 'approved' ? '<button class="ghost" data-nurse-approve="' + escapeHtml(n.id) + '">' + t('approve') + '</button>' : '') +
     (n.status === 'pending' ? '<button class="ghost" data-nurse-reject="' + escapeHtml(n.id) + '">' + t('reject') + '</button>' : '');
   return '<tr><td>' + escapeHtml(n.name) + '</td><td dir="ltr">' + escapeHtml(n.phone) + '</td><td>' + escapeHtml(docs) +
@@ -1485,7 +1533,7 @@ function nurseRow(n) {
 }
 function adminRow(a) {
   return '<tr><td>' + escapeHtml(a.name) + '</td><td dir="ltr">' + (a.phone ? escapeHtml(a.phone) : '—') + '</td><td dir="ltr">' +
-    escapeHtml(a.username) + '</td><td>' + (a.createdAt ? formatTime(a.createdAt) : '—') + '</td></tr>';
+    escapeHtml(a.username) + '</td><td>' + (a.createdAt ? formatTime(a.createdAt) : '—') + '</td><td>' + (a.role === 'admin' ? t('mainAdmin') : '<button class="ghost" data-admin-remove="' + escapeHtml(a.id) + '">' + t('remove') + '</button>') + '</td></tr>';
 }
 function renderAdmin() {
   if (!session || session.role !== 'admin') return;
@@ -1498,11 +1546,14 @@ function renderAdmin() {
   ];
   $('#adminStats').innerHTML = stats.map(s => '<div class="stat"><b>' + s[1] + '</b><span>' + t(s[0]) + '</span></div>').join('');
   const head = keys => '<tr>' + keys.map(k => '<th>' + t(k) + '</th>').join('') + '</tr>';
+  $('#goAddAdmin').hidden = !isOwner();
+  $('input[name="adminTab"][value="admins"]').parentElement.hidden = !isOwner();
+  if (!isOwner() && radioValue('adminTab') === 'admins') $('input[name="adminTab"][value="requests"]').checked = true;
   const tab = radioValue('adminTab');
   if (tab === 'nurses') {
     $('#adminTable').innerHTML = head(['colName', 'colPhone', 'colDocs', 'colStatus', 'colAct']) + db.nurses.map(nurseRow).join('');
   } else if (tab === 'admins') {
-    $('#adminTable').innerHTML = head(['colName', 'colPhone', 'colUsername', 'colCreated']) + db.admins.map(adminRow).join('');
+    $('#adminTable').innerHTML = head(['colName', 'colPhone', 'colUsername', 'colCreated', 'colAct']) + db.admins.map(adminRow).join('');
   } else {
     $('#adminTable').innerHTML = head(['colPatient', 'colNeeds', 'colDate', 'dCost', 'dPayment', 'colNurse', 'colStatus', 'colAct']) + db.requests.map(requestRow).join('');
   }
@@ -1526,9 +1577,8 @@ function openRequestDetails(id) {
   const costLines = r.price.lines.map(l => t(l.key) + ': ' + formatEgp(l.amount)).join('<br>') + '<br><b>' + t('total') + ': ' + formatEgp(r.price.total) + '</b>';
   const rows = [
     ['colPatient', escapeHtml(r.patientName) + ' (' + escapeHtml(r.age) + ')'],
-    ['dob', escapeHtml(r.dob)],
     ['dUrgency', t(r.urgency)],
-    ['visitDate', escapeHtml(r.date)],
+    ['visitDate', escapeHtml(r.date + ' ' + r.time)],
     ['visitNature', t(r.visitType)],
     ['colNeeds', escapeHtml(needsText(r))],
     ['colLoc', r.gps ? '<a href="' + mapLinkUrl(r.gps) + '" target="_blank" rel="noopener noreferrer">📍 ' + t('map') + '</a>' : '—'],
@@ -1577,6 +1627,8 @@ function openNurseDetails(id) {
     ['crim', crimStatus],
     ['dCrim', n.crimDate ? escapeHtml(n.crimDate) : '—'],
     ['zoneLabel', escapeHtml(localizedZoneName(n.zoneId))],
+    ['availability', n.availability.map(v => t(v)).join(', ') || '—'],
+    ['commission', formatEgp(commission(n).balance)],
     ['dRegistered', n.createdAt ? formatTime(n.createdAt) : '—'],
     ['colStatus', '<span class="badge ' + escapeHtml(n.status) + '">' + t(n.status) + '</span>'],
     ['colDocs', renderNurseDocsGallery(n)]
@@ -1618,6 +1670,19 @@ function handleAdminAction(event) {
   if (!requireRole('admin')) return;
   if (data.detailReq) { openRequestDetails(data.detailReq); return; }
   if (data.detailNurse) { openNurseDetails(data.detailNurse); return; }
+  if (data.adminRemove) {
+    loadLatest();
+    if (isOwner() && confirm(t('confirmRemove'))) { db.admins = db.admins.filter(a => a.id !== data.adminRemove || a.role === 'admin'); saveDb(); renderAdmin(); }
+    return;
+  }
+  if (data.topup) {
+    if (!isOwner()) return;
+    const amount = Number(prompt(t('topupAsk')));
+    loadLatest();
+    const n = db.nurses.find(x => x.id === data.topup);
+    if (n && amount > 0) { n.paid += amount; saveDb(); renderAdmin(); }
+    return;
+  }
   const detail = $('#detailDialog');
   if (data.closeDetail) { detail.close(); return; }
   if (data.reqApprove) reviewRequest(data.reqApprove, true);
@@ -1632,11 +1697,12 @@ $('#detailActions').addEventListener('click', handleAdminAction);
 
 function renderAdminAccount() {
   const admin = currentAdmin();
+  $('#phoneForm').hidden = !isOwner();
   $('#currentUsername').textContent = admin ? admin.username : '';
   $('#currentPhone').textContent = admin && admin.phone ? admin.phone : t('noPhoneYet');
 }
 function openAdminPage(viewName, formIds) {
-  if (!requireRole('admin')) return;
+  if (!requireRole('admin') || (viewName === 'adminadd' && !isOwner())) return;
   formIds.forEach(id => $(id).reset());
   $$('#view-' + viewName + ' .err').forEach(el => { el.textContent = ''; });
   refreshPasswordForms();
@@ -1670,6 +1736,7 @@ $('#usernameForm').addEventListener('submit', event => {
 });
 $('#phoneForm').addEventListener('submit', event => {
   event.preventDefault();
+  if (!isOwner()) return;
   runOnce(event.target, async () => {
     if (!requireRole('admin')) return;
     const f = event.target.elements, error = $('#phoneError');
@@ -1693,7 +1760,7 @@ $('#phoneForm').addEventListener('submit', event => {
 $('#passwordForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
-    if (!requireRole('admin')) return;
+    if (!requireRole('admin') || !isOwner()) return;
     const form = event.target, f = form.elements, error = $('#passwordError');
     const current = f.current.value, next = f.password.value;
     if (!checkNewPassword(form, error)) return;
@@ -1729,7 +1796,7 @@ $('#adminAddForm').addEventListener('submit', event => {
     if (db.admins.some(a => a.phone === phone || a.username.toLowerCase() === phone)) { error.textContent = t('e_dupAdmin'); return; }
     let pass;
     try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
-    db.admins.push({ id: newId(), name, phone, dob: f.dob.value, username: phone, pass, createdAt: Date.now() });
+    db.admins.push({ id: newId(), role: 'supervisor', name, phone, dob: f.dob.value, username: phone, pass, createdAt: Date.now() });
     saveDb();
     form.reset();
     refreshPasswordForms();
@@ -1788,6 +1855,7 @@ $('#drawerActions').addEventListener('click', event => {
   if (action === 'orders') go('orders');
   if (action === 'newRequest') { openRequestForm(); go('request'); }
   if (action === 'inbox') go('inbox');
+  if (action === 'bank') go('bank');
   if (action === 'shareLocation') {
     const nurse = currentProfile();
     if (nurse) capturePosition(point => { saveNurseLocation(nurse, point); toast(t('gpsOk')); }, () => toast(t('gpsErr')));
@@ -1862,8 +1930,7 @@ function myNotifications() {
     if (n.audience.id && n.audience.id !== session.id) return false;
     if (hidePatientData && PATIENT_NOTIFICATIONS.includes(n.type)) return false;
     if (session.role === 'nurse' && n.type === 'nt_newRequest' && !n.audience.id) {
-      if (!profile || !profile.zoneId) return false;
-      if (n.params.zoneId && n.params.zoneId !== profile.zoneId) return false;
+      if (!profile || !window.TNNGeo.rankOpenRequestsForNurse(db, profile).some(i => i.request.id === n.params.requestId)) return false;
     }
     return true;
   });
@@ -1910,7 +1977,7 @@ function openNotificationTarget(notification) {
     go('admin');
   }
 }
-$('#bellBtn').addEventListener('click', event => { event.stopPropagation(); toggleNotifPanel(); });
+$('#bellBtn').addEventListener('click', event => { event.stopPropagation(); toggleNotifPanel(); if (!$('#notifPanel').hidden) markRead(myNotifications()); });
 document.addEventListener('click', event => { if (!$('#notifPanel').hidden && !event.target.closest('#notifPanel')) toggleNotifPanel(false); });
 $('#notifReadAll').addEventListener('click', () => markRead(myNotifications()));
 $('#notifList').addEventListener('click', event => {

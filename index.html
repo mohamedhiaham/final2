@@ -115,7 +115,7 @@
       <label class="fld"><span data-i18n="fullName"></span><input name="fullName" maxlength="80" autocomplete="name" required></label>
       <label class="fld"><span data-i18n="phone"></span><input name="phone" maxlength="20" type="tel" dir="ltr" autocomplete="tel" required></label>
       <label class="fld"><span data-i18n="emailOpt"></span><input name="email" maxlength="254" type="email" dir="ltr" autocomplete="email"></label>
-      <label class="fld"><span data-i18n="dob"></span><input name="dob" type="date" required></label>
+      <label class="fld"><span data-i18n="age"></span><input name="age" type="number" min="0" max="120" required></label>
       <label class="fld"><span data-i18n="gender"></span>
         <select name="gender" required>
           <option value="" data-i18n="choose"></option>
@@ -202,13 +202,13 @@
       <label class="fld"><span data-i18n="pName"></span><input name="patientName" maxlength="80" required></label>
       <div class="row">
         <label class="fld"><span data-i18n="pAge"></span><input name="age" type="number" min="0" max="120" required></label>
-        <label class="fld"><span data-i18n="dob"></span><input name="dob" type="date" required></label>
       </div>
       <div class="seg">
         <label><input type="radio" name="urgency" value="urgent" checked><span data-i18n="urgent"></span></label>
         <label><input type="radio" name="urgency" value="h24"><span data-i18n="h24"></span></label>
       </div>
       <label class="fld"><span data-i18n="visitDate"></span><input name="date" type="date" required></label>
+      <label class="fld"><span data-i18n="visitTime"></span><input name="time" type="time"></label>
       <label class="fld"><span data-i18n="visitNature"></span>
         <select name="visitType">
           <option value="v_home" data-i18n="v_home"></option>
@@ -275,6 +275,11 @@
         <div class="pw-line"><span><span data-i18n="pwStrength"></span>: <b class="pw-label"></b></span></div>
         <label class="fld"><span data-i18n="passwordConfirm"></span><input name="confirm" type="password" autocomplete="new-password" maxlength="128" required></label>
         <div class="pw-line"><span class="pw-match"></span></div>
+        <fieldset><legend data-i18n="availability"></legend>
+          <label class="chk"><input type="checkbox" name="avail" value="av_6h"> <span data-i18n="av_6h"></span></label>
+          <label class="chk"><input type="checkbox" name="avail" value="av_24h"> <span data-i18n="av_24h"></span></label>
+          <label class="chk"><input type="checkbox" name="avail" value="av_general"> <span data-i18n="av_general"></span></label>
+        </fieldset>
       </div>
 
       <div class="step" data-step="2" hidden>
@@ -302,6 +307,20 @@
     </form>
   </section>
 
+  <section class="view" id="view-bank">
+    <div class="card narrow">
+      <h2 data-i18n="bank"></h2>
+      <p id="bankText" class="pre"></p>
+      <p class="hint" data-i18n="bankRule"></p>
+      <p><b id="bankDue"></b></p>
+      <form id="bankForm" hidden>
+        <label class="fld"><span data-i18n="bankEdit"></span><textarea name="bank" rows="5" maxlength="600"></textarea></label>
+        <button class="btn" data-i18n="save"></button>
+      </form>
+      <button type="button" class="link" id="bankBack" data-go="inbox" data-i18n="back"></button>
+    </div>
+  </section>
+
   <section class="view" id="view-inbox">
     <div class="banner" id="nurseBanner" hidden></div>
     <h2 data-i18n="inbox"></h2>
@@ -325,6 +344,7 @@
       <h2 data-i18n="adminTitle"></h2>
       <div class="head-actions">
         <button class="ghost" id="goAccount" data-i18n="accountSettings"></button>
+        <button class="ghost" id="goBank" data-i18n="bank"></button>
         <button class="btn" id="goAddAdmin" data-i18n="addAdmin"></button>
       </div>
     </div>
@@ -409,6 +429,7 @@
     <h4 id="requestsTitle"></h4>
     <div id="drawerRequests" class="mini-list"></div>
     <div class="menu-actions" id="drawerActions">
+    <button data-for="nurse" data-action="bank">🏦 <span class="grow" data-i18n="bank"></span></button>
       <button class="ghost" data-action="orders" data-for="client" data-i18n="viewAll"></button>
       <button class="btn" data-action="newRequest" data-for="client" data-i18n="newRequest"></button>
       <button class="btn" data-action="inbox" data-for="nurse" data-i18n="inbox"></button>

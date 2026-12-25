@@ -1590,3 +1590,6 @@ dialog { max-height: calc(100dvh - 2rem); overflow-y: auto; }
   gap: .5rem;
   font-size: .9rem;
 }
+.pre { white-space: pre-wrap; }
+.chk { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+.chk input { width: auto; }
