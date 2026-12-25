@@ -1529,3 +1529,64 @@ dialog { max-height: calc(100dvh - 2rem); overflow-y: auto; }
 
 /* an element with the hidden attribute stays hidden even if a rule gives it a display value */
 [hidden] { display: none !important; }
+
+.warn-banner {
+  background: color-mix(in srgb, var(--bad) 14%, var(--card));
+  border-color: var(--bad);
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.wide-sm {
+  width: 100%;
+  margin-top: .5rem;
+}
+
+.doc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: .7rem;
+  margin-top: .3rem;
+}
+
+.doc-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: .65rem;
+  background: var(--bg);
+  display: grid;
+  gap: .35rem;
+}
+
+.doc-thumb {
+  display: block;
+  width: 100%;
+  height: 130px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.ranked-box {
+  margin-top: .9rem;
+  padding: .8rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.ranked-box ul {
+  list-style: none;
+  margin: .5rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: .4rem;
+}
+
+.ranked-box li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5rem;
+  font-size: .9rem;
+}

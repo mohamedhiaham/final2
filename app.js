@@ -1,10 +1,5 @@
-/* The New Nurse - front-end demo (fixed + geographic dispatch)
- *
- * SECURITY NOTE: this is a browser-only demo. localStorage can be read or
- * tampered with by anyone using the device, and the checks below can be
- * bypassed with DevTools. Production needs a server for: accounts, password
- * hashing, lock-out, authorization of every action, SMS provider, real payment
- * processing, file storage, HTTPS + HSTS + CSP header (frame-ancestors 'none').
+/* The New Nurse - front-end app (manual nurse acceptance, 15-day criminal record grace,
+ * admin document previews, and governorate/zone proximity ranking)
  */
 'use strict';
 
@@ -13,8 +8,6 @@ if (window.top !== window.self) {
   try { window.top.location = window.self.location; } catch (error) { /* blocked */ }
 }
 
-/* ============================== helpers ============================== */
-
 const $ = selector => document.querySelector(selector);
 const $$ = selector => Array.from(document.querySelectorAll(selector));
 
@@ -22,15 +15,15 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const PHONE_PATTERN = /^\+?\d{8,15}$/;
 const USERNAME_PATTERN = /^[a-z][a-z0-9._-]{3,31}$/i;
 const ID_PATTERN = /^[a-z0-9]{4,24}$/;
+const CRIM_GRACE_DAYS = 15;
+const CRIM_GRACE_MS = CRIM_GRACE_DAYS * 86400000;
 
 function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
-
 function cleanText(value, max) {
   return String(value == null ? '' : value).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
-
 function cleanPhone(text) { return String(text).replace(/[\s-]/g, ''); }
 function pick(value, allowed, fallback) { return allowed.includes(value) ? value : fallback; }
 function todayISO() { return new Date().toISOString().slice(0, 10); }
@@ -66,7 +59,6 @@ function writeStore(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch (error) { /* full or blocked */ }
 }
 
-/* ---- sound effects ---- */
 const SOUNDS = {
   logout: { wave: 'sine',     notes: [[523, 0, .12], [392, .12, .2]] },
   submit: { wave: 'sine',     notes: [[440, 0, .08], [660, .09, .08], [880, .18, .16]] },
@@ -99,7 +91,6 @@ function playSound(name) {
   } catch (error) { /* no audio */ }
 }
 
-/* ---- random ids ---- */
 function randomHex(bytes) {
   const data = new Uint8Array(bytes);
   crypto.getRandomValues(data);
@@ -107,7 +98,6 @@ function randomHex(bytes) {
 }
 function newId() { return randomHex(6); }
 
-/* ---- passwords: PBKDF2-SHA256 ---- */
 const PBKDF2_ITERATIONS = 600000;
 const DUMMY_SALT = new Uint8Array(16);
 function toBase64(buffer) { return btoa(String.fromCharCode(...new Uint8Array(buffer))); }
@@ -139,7 +129,6 @@ async function checkPassword(password, stored) {
   return sameText(hash, stored.hash);
 }
 
-/* ---- slowing down password guessing ---- */
 const LOCK_KEY = 'tnn-locks';
 const MAX_FAILURES = 5;
 function lockRemaining(key) {
@@ -188,18 +177,10 @@ async function runOnce(form, task) {
   finally { buttons.forEach(button => { button.disabled = false; }); }
 }
 
-/* ============================== data ============================== */
-
 const DB_KEY = 'thenewnurse-db-v2';
 try { localStorage.removeItem('thenewnurse-db'); } catch (error) { /* ignore */ }
 
-// Permanent demo administrator. Created on first run with makePassword().
-// Change the password from Admin > Account settings immediately after first login.
-// Production: remove this constant and create the administrator from a server-side secret.
-const BOOTSTRAP_ADMIN = {
-  username: 'mohamed',
-  password: '26102002'
-};
+const BOOTSTRAP_ADMIN = { username: 'mohamed', password: '26102002' };
 
 const PRICES = { n_cannula: 150, n_iv: 200, n_urine: 180, n_other: 250 };
 const URGENT_FEE = 100;
@@ -219,7 +200,6 @@ const NOTIFICATION_TYPES = [
 ];
 const PATIENT_NOTIFICATIONS = ['nt_newRequest', 'nt_cancelled'];
 
-/* ---- cleaning what is read from storage ---- */
 function cleanId(value) { return typeof value === 'string' && ID_PATTERN.test(value) ? value : ''; }
 function cleanDate(value) { return isRealDate(String(value)) ? String(value) : ''; }
 function cleanNumber(value, fallback) {
@@ -240,7 +220,17 @@ function cleanPass(pass) {
   return { salt: pass.salt, hash: pass.hash, iter: Math.min(5000000, Math.max(100000, cleanNumber(pass.iter, PBKDF2_ITERATIONS))) };
 }
 function cleanPhoto(value) {
-  return typeof value === 'string' && value.length < 100000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(value) ? value : '';
+  return typeof value === 'string' && value.length < 150000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : '';
+}
+function cleanDocPreview(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = cleanText(raw.name, 100);
+  const type = cleanText(raw.type, 40);
+  const dataUrl = typeof raw.dataUrl === 'string' && raw.dataUrl.length < 900000 &&
+    /^data:(image\/(jpeg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/.test(raw.dataUrl)
+    ? raw.dataUrl : '';
+  if (!name && !dataUrl) return null;
+  return { name, type, dataUrl };
 }
 function cleanAdmin(a) {
   if (!a || typeof a !== 'object') return null;
@@ -280,16 +270,32 @@ function cleanNurse(n) {
   const name = cleanText(n.name, 80);
   if (!id || !name || !pass || !PHONE_PATTERN.test(phone)) return null;
   const files = {};
-  FILE_KEYS.forEach(key => { files[key] = cleanText(n.files && n.files[key], 100); });
+  const docPreviews = {};
+  FILE_KEYS.forEach(key => {
+    files[key] = cleanText(n.files && n.files[key], 100);
+    const preview = cleanDocPreview(n.docPreviews && n.docPreviews[key]);
+    if (preview) docPreviews[key] = preview;
+  });
   const location = cleanPoint(n.location);
   const zoneInfo = location && window.TNNGeo ? window.TNNGeo.zoneForPoint(location) : null;
+  const crimSkipped = Boolean(n.crimSkipped && !files.crim);
+  const crimSkippedAt = cleanNumber(n.crimSkippedAt, crimSkipped ? cleanNumber(n.createdAt, Date.now()) : 0);
+  const crimDeadline = crimSkipped ? (crimSkippedAt + CRIM_GRACE_MS) : 0;
+  const crimBlocked = Boolean(crimSkipped && !files.crim && crimDeadline && Date.now() > crimDeadline);
   return {
-    id, name, phone, pass, files,
+    id, name, phone, pass, files, docPreviews,
     login: cleanText(n.login, 254).toLowerCase(),
-    crimDate: cleanDate(n.crimDate), createdAt: cleanNumber(n.createdAt, 0),
-    status: pick(n.status, NURSE_STATUSES, 'pending'), photo: cleanPhoto(n.photo),
+    crimDate: cleanDate(n.crimDate),
+    crimSkipped,
+    crimSkippedAt,
+    crimDeadline,
+    crimBlocked,
+    createdAt: cleanNumber(n.createdAt, 0),
+    status: pick(n.status, NURSE_STATUSES, 'pending'),
+    photo: cleanPhoto(n.photo),
     location,
     zoneId: zoneInfo ? zoneInfo.zone.id : cleanText(n.zoneId, 40),
+    governorateId: zoneInfo ? zoneInfo.zone.governorateId : cleanText(n.governorateId, 40),
     locationUpdatedAt: cleanNumber(n.locationUpdatedAt, 0)
   };
 }
@@ -360,38 +366,27 @@ function normalizeDb(raw) {
 
 let db = normalizeDb(readStore(DB_KEY));
 
-function saveDb() { writeStore(DB_KEY, db); }
-
+function saveDb() {
+  writeStore(DB_KEY, db);
+  if (window.TNNBackend && typeof window.TNNBackend.pushStateDebounced === 'function') {
+    window.TNNBackend.pushStateDebounced(db);
+  }
+}
 function loadLatest() {
   const latest = readStore(DB_KEY);
   if (latest) db = normalizeDb(latest);
 }
 
-// Create the permanent demo administrator on first run (hashed, not stored in clear).
 async function ensureBootstrapAdmin() {
   loadLatest();
   if (db.admins.some(a => a.username.toLowerCase() === BOOTSTRAP_ADMIN.username.toLowerCase())) return;
-
   let pass;
-  try { pass = await makePassword(BOOTSTRAP_ADMIN.password); }
-  catch (error) { console.error(error); return; }
-
+  try { pass = await makePassword(BOOTSTRAP_ADMIN.password); } catch (error) { console.error(error); return; }
   loadLatest();
   if (db.admins.some(a => a.username.toLowerCase() === BOOTSTRAP_ADMIN.username.toLowerCase())) return;
-
-  db.admins.push({
-    id: newId(),
-    name: 'Administrator',
-    phone: '',
-    dob: '',
-    username: BOOTSTRAP_ADMIN.username,
-    pass,
-    createdAt: Date.now()
-  });
+  db.admins.push({ id: newId(), name: 'Administrator', phone: '', dob: '', username: BOOTSTRAP_ADMIN.username, pass, createdAt: Date.now() });
   saveDb();
 }
-
-/* ============================== state ============================== */
 
 let language = pickLanguage(readStore('tnn-lang'));
 let session = null;
@@ -399,6 +394,8 @@ let currentView = 'login';
 let pendingLogin = '';
 let nurseStep = 1;
 let nurseFiles = {};
+let nurseDocPreviews = {};
+let nurseCrimSkipped = false;
 let seenNotificationIds = null;
 let lastUnreadCount = 0;
 let idleTimer = null;
@@ -415,7 +412,6 @@ function beginSession(newSession) {
   askNotificationPermission();
   if (newSession.role === 'nurse') setTimeout(promptNurseLocation, 0);
 }
-
 function currentProfile() {
   if (!session) return null;
   if (session.role === 'client') return db.users.find(user => user.id === session.id) || null;
@@ -435,19 +431,18 @@ function requestsOfClient(userId) {
   return db.requests.filter(request => request.userId === userId);
 }
 
-/* ============================== language, theme, layout ============================== */
-
 function pickLanguage(code) {
-  return Object.prototype.hasOwnProperty.call(LANG_NAMES, code) ? code : 'en';
+  return Object.prototype.hasOwnProperty.call(LANG_NAMES, code) ? code : 'ar';
 }
 function t(key) {
   const has = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
-  if (TEXT[language] && has(TEXT[language], key)) return TEXT[language][key];
+  if (TEXT[language] && has(TEXT[language], key) && TEXT[language][key]) return TEXT[language][key];
   if (has(TEXT.en, key)) return TEXT.en[key];
   return key;
 }
 function fillLanguageMenus() {
   const options = Object.keys(LANG_NAMES)
+    .filter(code => TEXT[code] && Object.keys(TEXT[code]).length > 10)
     .map(code => '<option value="' + code + '">' + LANG_NAMES[code] + '</option>')
     .join('');
   $('#langSelect').innerHTML = options;
@@ -491,8 +486,6 @@ function setDensity(mode) {
   if (radio) radio.checked = true;
 }
 
-/* ============================== navigation ============================== */
-
 const MENU_VIEWS = ['request', 'orders', 'inbox'];
 
 function go(viewName) {
@@ -518,7 +511,7 @@ function toast(message) {
   box.textContent = message;
   box.classList.add('show');
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => box.classList.remove('show'), 2800);
+  toast.timer = setTimeout(() => box.classList.remove('show'), 3200);
 }
 function renderChrome() {
   const profile = currentProfile();
@@ -539,11 +532,8 @@ function renderChrome() {
   $$('[data-for]').forEach(el => { el.hidden = el.dataset.for !== role; });
   $('#darkToggle').checked = document.documentElement.dataset.theme === 'dark';
   $('#drawerLang').value = language;
-
   renderDrawerRequests();
 }
-
-/* ============================== login & sign-up ============================== */
 
 function updateLoginForm() {
   const method = radioValue('method');
@@ -609,25 +599,19 @@ $('#goSignup').addEventListener('click', () => {
   $('#signupError').textContent = '';
   go('signup');
 });
-
 function signInClient(user, loginText) {
   beginSession({ role: 'client', id: user.id, login: loginText });
   openRequestForm();
   go('request');
 }
-
 function finishRegistration(user, loginText) {
   loadLatest();
   db.users.push(user);
   saveDb();
   beginSession({ role: 'client', id: user.id, login: loginText });
-  askLocation(user, () => {
-    openRequestForm();
-    go('request');
-  });
+  askLocation(user, () => { openRequestForm(); go('request'); });
 }
 
-/* ---- create account ---- */
 $('#signupForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
@@ -637,7 +621,6 @@ $('#signupForm').addEventListener('submit', event => {
     const name = cleanText(f.fullName.value, 80);
     const phone = cleanPhone(f.phone.value);
     const email = cleanText(f.email.value, 254).toLowerCase();
-
     if (!name || !phone || !f.dob.value || !f.gender.value) { error.textContent = t('e_req'); return; }
     if (name.length < 2) { error.textContent = t('e_name'); return; }
     if (!PHONE_PATTERN.test(phone)) { error.textContent = t('e_phone'); return; }
@@ -646,7 +629,6 @@ $('#signupForm').addEventListener('submit', event => {
     if (db.users.some(u => u.phone === phone)) { error.textContent = t('e_dupPhone'); return; }
     if (email && db.users.some(u => u.email === email)) { error.textContent = t('e_dupEmail'); return; }
     if (!checkNewPassword(form, error)) return;
-
     let pass;
     try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
     error.textContent = '';
@@ -657,9 +639,7 @@ $('#signupForm').addEventListener('submit', event => {
   });
 });
 
-/* ---- basic info ---- */
 $('#infoLocBtn').addEventListener('click', () => capturePlace(infoPlace));
-
 $('#infoForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
@@ -669,13 +649,11 @@ $('#infoForm').addEventListener('submit', event => {
     const first = cleanText(f.first.value, 80);
     const last = cleanText(f.last.value, 80);
     const phone = cleanPhone(f.phone.value);
-
     if (!first || !last || !phone) { error.textContent = t('e_req'); return; }
     if (!PHONE_PATTERN.test(phone)) { error.textContent = t('e_phone'); return; }
     if (!infoPlace.point) { error.textContent = t('e_loc'); return; }
     if (db.users.some(u => u.phone === phone)) { error.textContent = t('e_dupPhone'); return; }
     if (!checkNewPassword(form, error)) return;
-
     let pass;
     try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
     error.textContent = '';
@@ -689,7 +667,6 @@ $('#infoForm').addEventListener('submit', event => {
   });
 });
 
-/* ---- email page ---- */
 function openEmailPage(mode) {
   $('#emailForm').reset();
   $('#emailLoginForm').reset();
@@ -703,11 +680,8 @@ function showEmailMode(mode) {
   $('#emailForm').hidden = mode !== 'register';
   $('#emailLoginForm').hidden = mode !== 'login';
 }
-$$('input[name="emailMode"]').forEach(radio => {
-  radio.addEventListener('change', () => showEmailMode(radioValue('emailMode')));
-});
+$$('input[name="emailMode"]').forEach(radio => radio.addEventListener('change', () => showEmailMode(radioValue('emailMode'))));
 
-/* ---- password rules ---- */
 const COMMON_PASSWORDS = ['password', 'password1', '12345678', '123456789', 'qwerty123', '11111111', 'iloveyou', 'admin123'];
 function passwordScore(password) {
   let score = 0;
@@ -722,8 +696,7 @@ function strengthLevel(password) {
   if (!password) return 0;
   if (COMMON_PASSWORDS.includes(password.toLowerCase())) return 1;
   const score = passwordScore(password);
-  if (score <= 1) return 1;
-  return Math.min(score, 4);
+  return score <= 1 ? 1 : Math.min(score, 4);
 }
 function updatePasswordFeedback(form) {
   const f = form.elements;
@@ -755,7 +728,6 @@ $('#emailForm').addEventListener('submit', event => {
     const email = cleanText(f.email.value, 254).toLowerCase();
     const name = cleanText(f.fullName.value, 80);
     const phone = cleanPhone(f.phone.value);
-
     if (!email || !name || !phone || !f.password.value) { error.textContent = t('e_req'); return; }
     if (name.length < 2) { error.textContent = t('e_name'); return; }
     if (!EMAIL_PATTERN.test(email)) { error.textContent = t('e_email'); return; }
@@ -763,7 +735,6 @@ $('#emailForm').addEventListener('submit', event => {
     if (db.users.some(u => u.email === email)) { error.textContent = t('e_dupEmail'); return; }
     if (db.users.some(u => u.phone === phone)) { error.textContent = t('e_dupPhone'); return; }
     if (!checkNewPassword(form, error)) return;
-
     let pass;
     try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
     error.textContent = '';
@@ -773,7 +744,6 @@ $('#emailForm').addEventListener('submit', event => {
     finishRegistration(account, email);
   });
 });
-
 $('#emailLoginForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
@@ -787,7 +757,6 @@ $('#emailLoginForm').addEventListener('submit', event => {
   });
 });
 
-/* ---- admin sign-in ---- */
 function findAdmin(identifier) {
   const lower = identifier.toLowerCase();
   const phone = cleanPhone(identifier);
@@ -795,11 +764,7 @@ function findAdmin(identifier) {
     || db.admins.find(a => a.phone && a.phone === phone)
     || null;
 }
-$('#goAdmin').addEventListener('click', () => {
-  $('#adminForm').reset();
-  $('#adminError').textContent = '';
-  go('adminlogin');
-});
+$('#goAdmin').addEventListener('click', () => { $('#adminForm').reset(); $('#adminError').textContent = ''; go('adminlogin'); });
 $('#adminForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
@@ -816,15 +781,12 @@ $('#adminForm').addEventListener('submit', event => {
   });
 });
 
-/* ---- forgot password ---- */
-const SHOW_CODE_ON_SCREEN = false;   // demo only: set true locally to test without SMS
+const SHOW_CODE_ON_SCREEN = false;
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
 const RESET_RESEND_MS = 60 * 1000;
 const RESET_MAX_TRIES = 5;
 
-function maskPhone(phone) {
-  return phone.slice(0, 3) + '•'.repeat(Math.max(0, phone.length - 5)) + phone.slice(-2);
-}
+function maskPhone(phone) { return phone.slice(0, 3) + '•'.repeat(Math.max(0, phone.length - 5)) + phone.slice(-2); }
 function openForgotPage(mode) {
   const adminMode = mode === 'admin';
   $('#view-forgot').dataset.mode = adminMode ? 'admin' : 'user';
@@ -842,7 +804,6 @@ function openForgotPage(mode) {
   $$('#view-forgot .err').forEach(el => { el.textContent = ''; });
   $('#forgotPhoneForm').hidden = false;
   $('#forgotCodeForm').hidden = true;
-
   const typed = cleanPhone($('#identInput').value);
   if (!adminMode && PHONE_PATTERN.test(typed)) $('#forgotPhoneForm').elements.phone.value = typed;
   document.querySelector('input[name="resetRole"][value="' + (radioValue('role') === 'nurse' ? 'nurse' : 'client') + '"]').checked = true;
@@ -851,7 +812,6 @@ function openForgotPage(mode) {
 }
 $('#goForgot').addEventListener('click', () => openForgotPage('user'));
 $('#goAdminForgot').addEventListener('click', () => openForgotPage('admin'));
-
 function findResetAccount(role, phone) {
   if (role === 'nurse') return db.nurses.find(n => n.phone === phone);
   if (role === 'admin') return db.admins.find(a => a.phone && a.phone === phone);
@@ -862,11 +822,7 @@ function sendResetCode(role, phone) {
   if (resetRequest && resetRequest.phone === phone && now - resetRequest.sentAt < RESET_RESEND_MS) return false;
   const random = new Uint32Array(1);
   crypto.getRandomValues(random);
-  resetRequest = {
-    role, phone, sentAt: now, expires: now + RESET_CODE_TTL_MS, tries: 0,
-    code: String(random[0] % 1000000).padStart(6, '0')
-  };
-  // Real server would call its SMS provider here.
+  resetRequest = { role, phone, sentAt: now, expires: now + RESET_CODE_TTL_MS, tries: 0, code: String(random[0] % 1000000).padStart(6, '0') };
   return true;
 }
 function showCodeStep() {
@@ -876,7 +832,6 @@ function showCodeStep() {
   $('#demoCode').hidden = !SHOW_CODE_ON_SCREEN;
   $('#demoCodeValue').textContent = SHOW_CODE_ON_SCREEN ? resetRequest.code : '';
 }
-
 $('#forgotPhoneForm').addEventListener('submit', event => {
   event.preventDefault();
   const error = $('#forgotPhoneError');
@@ -887,15 +842,12 @@ $('#forgotPhoneForm').addEventListener('submit', event => {
   error.textContent = '';
   showCodeStep();
 });
-
 $('#resendCode').addEventListener('click', () => {
   if (!resetRequest) return;
-  const { role, phone } = resetRequest;
-  if (!sendResetCode(role, phone)) { $('#forgotCodeError').textContent = t('e_wait'); return; }
+  if (!sendResetCode(resetRequest.role, resetRequest.phone)) { $('#forgotCodeError').textContent = t('e_wait'); return; }
   $('#forgotCodeError').textContent = '';
   showCodeStep();
 });
-
 $('#forgotCodeForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
@@ -903,13 +855,10 @@ $('#forgotCodeForm').addEventListener('submit', event => {
     const f = form.elements;
     const error = $('#forgotCodeError');
     const request = resetRequest;
-
     if (!request || Date.now() > request.expires) { resetRequest = null; error.textContent = t('e_codeInvalid'); return; }
-
     const lockKey = 'reset:' + request.role + ':' + request.phone;
     const wait = lockRemaining(lockKey);
     if (wait > 0) { error.textContent = lockMessage(wait); return; }
-
     request.tries += 1;
     if (!sameText(cleanText(f.code.value, 6), request.code)) {
       recordFailure(lockKey);
@@ -918,15 +867,12 @@ $('#forgotCodeForm').addEventListener('submit', event => {
       return;
     }
     if (!checkNewPassword(form, error)) return;
-
     loadLatest();
     const account = findResetAccount(request.role, request.phone);
     if (!account) { resetRequest = null; error.textContent = t('e_codeInvalid'); return; }
-
     const newUsername = request.role === 'admin' ? cleanText(f.username.value, 32) : '';
     if (newUsername && !USERNAME_PATTERN.test(newUsername)) { error.textContent = t('e_username'); return; }
     if (newUsername && db.admins.some(a => a.id !== account.id && a.username.toLowerCase() === newUsername.toLowerCase())) { error.textContent = t('e_usernameTaken'); return; }
-
     let pass;
     try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
     loadLatest();
@@ -936,7 +882,6 @@ $('#forgotCodeForm').addEventListener('submit', event => {
     latest.pass = pass;
     if (newUsername) latest.username = newUsername;
     saveDb();
-
     [lockKey, 'client:' + request.phone, 'nurse:' + request.phone, 'admin:' + request.phone,
       'admin:' + String(oldUsername || '').toLowerCase(), 'admin:' + String(latest.username || '').toLowerCase()].forEach(clearFailures);
     resetRequest = null;
@@ -947,8 +892,6 @@ $('#forgotCodeForm').addEventListener('submit', event => {
   });
 });
 
-/* ============================== location ============================== */
-
 function capturePosition(onSuccess, onFail) {
   if (!navigator.geolocation) { onFail(); return; }
   navigator.geolocation.getCurrentPosition(
@@ -958,23 +901,18 @@ function capturePosition(onSuccess, onFail) {
   );
 }
 function mapEmbedUrl(point) {
-  const lat = Number(point.lat);
-  const lng = Number(point.lng);
+  const lat = Number(point.lat), lng = Number(point.lng);
   const box = [lng - 0.0065, lat - 0.004, lng + 0.0065, lat + 0.004].map(n => n.toFixed(6)).join('%2C');
   return 'https://www.openstreetmap.org/export/embed.html?bbox=' + box + '&layer=mapnik&marker=' + lat.toFixed(6) + '%2C' + lng.toFixed(6);
 }
 function mapLinkUrl(point) {
-  const lat = Number(point.lat).toFixed(6);
-  const lng = Number(point.lng).toFixed(6);
-  return 'https://www.openstreetmap.org/?mlat=' + lat + '&mlon=' + lng + '#map=17/' + lat + '/' + lng;
+  return 'https://www.openstreetmap.org/?mlat=' + Number(point.lat).toFixed(6) + '&mlon=' + Number(point.lng).toFixed(6) + '#map=17/' + Number(point.lat).toFixed(6) + '/' + Number(point.lng).toFixed(6);
 }
 function renderPlace(place) {
-  const status = $(place.statusSel);
-  const map = $(place.mapSel);
+  const status = $(place.statusSel), map = $(place.mapSel);
   if (place.point) {
     const p = place.point;
-    status.innerHTML = '<span class="ok-t">✓ ' + t('gpsOk') + '</span> <span dir="ltr">' +
-      p.lat.toFixed(5) + ', ' + p.lng.toFixed(5) + ' (±' + Math.round(p.accuracy) + ' m)</span>';
+    status.innerHTML = '<span class="ok-t">✓ ' + t('gpsOk') + '</span> <span dir="ltr">' + p.lat.toFixed(5) + ', ' + p.lng.toFixed(5) + ' (±' + Math.round(p.accuracy) + ' m)</span>';
     const url = mapEmbedUrl(p);
     if (map.dataset.url !== url) { map.src = url; map.dataset.url = url; }
     map.hidden = false;
@@ -1010,7 +948,6 @@ function askLocation(user, next) {
   dialog.showModal();
 }
 
-/* ---- nurse location (zone dispatch) ---- */
 function saveNurseLocation(nurse, point) {
   loadLatest();
   const latest = db.nurses.find(n => n.id === nurse.id);
@@ -1018,6 +955,7 @@ function saveNurseLocation(nurse, point) {
   const zoneInfo = window.TNNGeo ? window.TNNGeo.zoneForPoint(point) : null;
   latest.location = point;
   latest.zoneId = zoneInfo ? zoneInfo.zone.id : '';
+  latest.governorateId = zoneInfo ? zoneInfo.zone.governorateId : '';
   latest.locationUpdatedAt = Date.now();
   saveDb();
   render();
@@ -1040,8 +978,6 @@ function promptNurseLocation() {
   dialog.showModal();
 }
 
-/* ============================== new request ============================== */
-
 function openRequestForm() {
   const form = $('#requestForm');
   form.reset();
@@ -1052,13 +988,10 @@ function openRequestForm() {
   $('#requestError').textContent = '';
   updatePriceBox();
 }
-
 $('#requestForm').elements.dob.addEventListener('change', event => {
   $('#requestForm').elements.age.value = event.target.value ? ageFromDate(event.target.value) : '';
 });
-$('#otherNeedBox').addEventListener('change', event => {
-  $('#otherNeedText').hidden = !event.target.checked;
-});
+$('#otherNeedBox').addEventListener('change', event => { $('#otherNeedText').hidden = !event.target.checked; });
 $('#gpsButton').addEventListener('click', () => capturePlace(requestPlace));
 
 $('#requestForm').addEventListener('submit', event => {
@@ -1087,44 +1020,26 @@ $('#requestForm').addEventListener('submit', event => {
 
   error.textContent = '';
   const request = {
-    id: newId(),
-    userId: session.id,
-    patientName,
-    age: ageFromDate(f.dob.value),
-    dob: f.dob.value,
-    urgency,
-    date: f.date.value,
-    visitType,
-    gps: requestPlace.point,
-    addressNote: cleanText(f.addressNote.value, 200),
-    needs,
-    otherNeed,
-    price: priceOf(needs, urgency),
-    payment,
-    status: 'review',
-    nurseId: null,
-    createdAt: Date.now()
+    id: newId(), userId: session.id, patientName,
+    age: ageFromDate(f.dob.value), dob: f.dob.value, urgency, date: f.date.value, visitType,
+    gps: requestPlace.point, addressNote: cleanText(f.addressNote.value, 200), needs, otherNeed,
+    price: priceOf(needs, urgency), payment, status: 'review', nurseId: null, createdAt: Date.now()
   };
-
   if (method === 'cash') submitRequest(request);
   else askPayment(request);
 });
 
-/* ---- cost ---- */
 function priceOf(needs, urgency) {
   const lines = needs.map(key => ({ key, amount: PRICES[key] }));
   if (needs.length && urgency === 'urgent') lines.push({ key: 'urgentFee', amount: URGENT_FEE });
-  const total = lines.reduce((sum, line) => sum + line.amount, 0);
-  return { lines, total };
+  return { lines, total: lines.reduce((sum, line) => sum + line.amount, 0) };
 }
 function formatEgp(amount) { return amount.toLocaleString(language === 'ar' ? 'ar-EG' : 'en-US') + ' ' + t('egp'); }
 function selectedNeeds() { return $$('#requestForm input[name="need"]:checked').map(box => box.value); }
 function updatePriceBox() {
   const price = priceOf(selectedNeeds(), radioValue('urgency'));
   $('#priceBox').hidden = price.lines.length === 0;
-  $('#priceLines').innerHTML = price.lines
-    .map(line => '<li><span>' + t(line.key) + '</span><span>' + formatEgp(line.amount) + '</span></li>')
-    .join('');
+  $('#priceLines').innerHTML = price.lines.map(line => '<li><span>' + t(line.key) + '</span><span>' + formatEgp(line.amount) + '</span></li>').join('');
   $('#priceTotal').textContent = formatEgp(price.total);
   $('#payHint').textContent = t(radioValue('pay') === 'cash' ? 'payHintCash' : 'payHintOnline');
   $('#walletRow').hidden = radioValue('pay') !== 'wallet';
@@ -1132,7 +1047,6 @@ function updatePriceBox() {
 $('#requestForm').addEventListener('change', event => {
   if (['need', 'urgency', 'pay'].includes(event.target.name)) updatePriceBox();
 });
-
 function methodLabel(method) { return t({ cash: 'payCashDue', card: 'payCardShort', wallet: 'payWalletShort' }[method]); }
 function paymentLabel(request) {
   const { method, status } = request.payment;
@@ -1140,12 +1054,10 @@ function paymentLabel(request) {
   if (method === 'cash') return t(status === 'paid' ? 'payCashPaid' : 'payCashDue');
   return t('payPaid');
 }
-
 function askPayment(request) {
   const dialog = $('#payDialog');
   $('#payAmount').textContent = formatEgp(request.price.total);
-  $('#payMethodLabel').textContent = methodLabel(request.payment.method) +
-    (request.payment.walletPhone ? ' · ' + maskPhone(request.payment.walletPhone) : '');
+  $('#payMethodLabel').textContent = methodLabel(request.payment.method) + (request.payment.walletPhone ? ' · ' + maskPhone(request.payment.walletPhone) : '');
   $('#payCancel').onclick = () => dialog.close();
   $('#payConfirm').onclick = () => {
     request.payment.status = 'paid';
@@ -1156,28 +1068,12 @@ function askPayment(request) {
   dialog.showModal();
 }
 
-/* ---- submit + zone dispatch ---- */
+// NO auto-assignment: request stays open after approval so the nurse accepts manually.
 function submitRequest(request) {
   loadLatest();
-
-  const zoneInfo = window.TNNGeo && request.gps ? window.TNNGeo.zoneForPoint(request.gps) : null;
-  if (zoneInfo) {
-    request.zoneId = zoneInfo.zone.id;
-    request.governorateId = zoneInfo.zone.governorateId;
-  }
-
+  if (window.TNNGeo) window.TNNGeo.classifyRequestLocation(request);
   db.requests.unshift(request);
-
-  const match = window.TNNGeo ? window.TNNGeo.dispatchRequest(db, request) : null;
-
-  if (match) {
-    pushNotification({ role: 'nurse', id: match.nurse.id }, 'nt_newRequest', { patient: request.patientName, urgency: request.urgency, zoneId: request.zoneId });
-    pushNotification({ role: 'client', id: request.userId }, 'nt_accepted', { patient: request.patientName, nurse: match.nurse.name });
-  } else {
-    request.status = 'open';
-    pushNotification({ role: 'nurse' }, 'nt_newRequest', { patient: request.patientName, urgency: request.urgency, zoneId: request.zoneId });
-  }
-
+  pushNotification({ role: 'nurse' }, 'nt_newRequest', { patient: request.patientName, urgency: request.urgency, zoneId: request.zoneId });
   notifyAdminOfStatus(request);
   saveDb();
   playSound('submit');
@@ -1186,19 +1082,27 @@ function submitRequest(request) {
   showOrderDetails(request, true);
 }
 
-/* ---- order details ---- */
+function localizedZoneName(zoneId) {
+  if (!zoneId || !window.TNNGeo) return '—';
+  const z = window.TNNGeo.zoneById(zoneId);
+  if (!z) return '—';
+  const g = window.TNNGeo.governorateById(z.governorateId);
+  const zName = language === 'ar' ? z.name_ar : z.name_en;
+  const gName = g ? (language === 'ar' ? g.name_ar : g.name_en) : '';
+  return gName ? gName + ' – ' + zName : zName;
+}
+
 function orderRows(request) {
   const user = db.users.find(u => u.id === request.userId);
-  const where = [request.addressNote, request.gps ? Number(request.gps.lat).toFixed(5) + ', ' + Number(request.gps.lng).toFixed(5) : '']
-    .filter(Boolean).join(' – ');
-  const payment = methodLabel(request.payment.method) + ' · ' + paymentLabel(request) +
-    (request.payment.walletPhone ? ' (' + maskPhone(request.payment.walletPhone) + ')' : '');
+  const where = [request.addressNote, request.gps ? Number(request.gps.lat).toFixed(5) + ', ' + Number(request.gps.lng).toFixed(5) : ''].filter(Boolean).join(' – ');
+  const payment = methodLabel(request.payment.method) + ' · ' + paymentLabel(request) + (request.payment.walletPhone ? ' (' + maskPhone(request.payment.walletPhone) + ')' : '');
   return [
     ['orderRef', '#' + request.id.slice(0, 6).toUpperCase()],
     ['colPatient', request.patientName + ' (' + request.age + ')'],
     ['visitDate', request.date + ' · ' + t(request.urgency)],
     ['visitNature', t(request.visitType)],
     ['colNeeds', needsText(request)],
+    ['zoneLabel', localizedZoneName(request.zoneId)],
     ['addressLabel', where || '—', request.gps ? mapLinkUrl(request.gps) : ''],
     ['dCost', formatEgp(request.price.total)],
     ['dPayment', payment],
@@ -1207,19 +1111,30 @@ function orderRows(request) {
   ];
 }
 function orderText(request) {
-  return [t('brand'), t('orderDetailsTitle')].concat(
-    orderRows(request).map(row => t(row[0]) + ': ' + row[1] + (row[2] ? ' ' + row[2] : ''))
-  ).join('\n');
+  return [t('brand'), t('orderDetailsTitle')].concat(orderRows(request).map(row => t(row[0]) + ': ' + row[1] + (row[2] ? ' ' + row[2] : ''))).join('\n');
 }
 let shownOrder = null;
 function showOrderDetails(request, justSent) {
   if (!requireRole('client') || request.userId !== session.id) return;
   shownOrder = request;
   $('#orderIntro').hidden = !justSent;
+
+  const ranked = (request.gps && window.TNNGeo)
+    ? window.TNNGeo.rankNursesForPoint(db, request.gps, { zoneId: request.zoneId, governorateId: request.governorateId }).slice(0, 4)
+    : [];
+  const rankedHtml = ranked.length
+    ? '<div class="ranked-box"><b>' + escapeHtml(t('nearbyNursesTitle')) + '</b><ul>' +
+      ranked.map(item => {
+        const tag = item.sameZone ? t('sameZoneBadge') : (item.sameGov ? t('sameGovBadge') : '');
+        return '<li><span>' + escapeHtml(item.nurse.name) + (tag ? ' <small class="badge">' + escapeHtml(tag) + '</small>' : '') + '</span><span>' + escapeHtml(t('distanceKm').replace('{km}', item.distanceKm.toFixed(1))) + '</span></li>';
+      }).join('') + '</ul></div>'
+    : '';
+
   $('#orderBody').innerHTML = detailList(orderRows(request).slice(0, -1).map(row => [
     row[0],
     escapeHtml(row[1]) + (row[2] ? ' <a href="' + row[2] + '" target="_blank" rel="noopener noreferrer">📍 ' + t('map') + '</a>' : '')
-  ]));
+  ])) + rankedHtml;
+
   const user = currentProfile();
   const sms = $('#orderSms');
   if (user && user.phone) sms.href = 'sms:' + user.phone + '?body=' + encodeURIComponent(orderText(request));
@@ -1228,28 +1143,16 @@ function showOrderDetails(request, justSent) {
   $('#orderShare').hidden = !navigator.share;
   $('#orderDialog').showModal();
 }
-
 $('#orderActions').addEventListener('click', event => {
   const action = event.target.dataset.orderAction;
   if (!action || !shownOrder) return;
   if (action === 'close') $('#orderDialog').close();
-  if (action === 'copy' && navigator.clipboard) {
-    navigator.clipboard.writeText(orderText(shownOrder)).then(() => toast(t('copiedMsg')), () => {});
-  }
-  if (action === 'share' && navigator.share) {
-    navigator.share({ title: t('brand'), text: orderText(shownOrder) }).catch(() => {});
-  }
+  if (action === 'copy' && navigator.clipboard) navigator.clipboard.writeText(orderText(shownOrder)).then(() => toast(t('copiedMsg')), () => {});
+  if (action === 'share' && navigator.share) navigator.share({ title: t('brand'), text: orderText(shownOrder) }).catch(() => {});
 });
 
-/* ============================== orders (client) ============================== */
-
-function needsText(request) {
-  return request.needs.map(key => (key === 'n_other' ? request.otherNeed : t(key))).join(', ');
-}
-function nurseName(id) {
-  const nurse = db.nurses.find(n => n.id === id);
-  return nurse ? nurse.name : '—';
-}
+function needsText(request) { return request.needs.map(key => (key === 'n_other' ? request.otherNeed : t(key))).join(', '); }
+function nurseName(id) { const nurse = db.nurses.find(n => n.id === id); return nurse ? nurse.name : '—'; }
 function mapLink(request) {
   if (!request.gps) return '';
   const note = request.addressNote ? ' · ' + escapeHtml(request.addressNote) : '';
@@ -1259,11 +1162,7 @@ function timeline(request) {
   const approved = request.status !== 'review';
   const accepted = request.status === 'assigned' || request.status === 'done';
   const done = request.status === 'done';
-  return '<ol class="tl">' +
-    '<li class="on">' + t('st_sent') + '</li>' +
-    '<li class="' + (approved ? 'on' : '') + '">' + t('st_appr') + '</li>' +
-    '<li class="' + (accepted ? 'on' : '') + '">' + t('st_acc') + '</li>' +
-    '<li class="' + (done ? 'on' : '') + '">' + t('st_done') + '</li></ol>';
+  return '<ol class="tl"><li class="on">' + t('st_sent') + '</li><li class="' + (approved ? 'on' : '') + '">' + t('st_appr') + '</li><li class="' + (accepted ? 'on' : '') + '">' + t('st_acc') + '</li><li class="' + (done ? 'on' : '') + '">' + t('st_done') + '</li></ol>';
 }
 const CANCELLABLE = ['review', 'open', 'assigned'];
 function orderCard(request) {
@@ -1277,7 +1176,7 @@ function orderCard(request) {
     (request.status === 'open' ? '<div class="radar"><i></i><i></i></div>' : '') +
     '<h4>' + escapeHtml(request.patientName) + ' <small>(' + escapeHtml(request.age) + ')</small></h4>' +
     '<p>' + t(request.visitType) + ' · ' + escapeHtml(needsText(request)) + '</p>' +
-    '<p>' + t(request.urgency) + ' · ' + escapeHtml(request.date) + '</p>' +
+    '<p>' + t(request.urgency) + ' · ' + escapeHtml(request.date) + ' · ' + escapeHtml(localizedZoneName(request.zoneId)) + '</p>' +
     '<p>💰 ' + formatEgp(request.price.total) + ' · ' + paymentLabel(request) + '</p>' +
     (ended ? '<span class="badge ' + escapeHtml(request.status) + '">' + t('s_' + request.status) + '</span>' : timeline(request)) +
     (statusLine ? '<p><b>' + statusLine + '</b></p>' : '') +
@@ -1298,23 +1197,17 @@ $('#orderList').addEventListener('click', event => {
     return;
   }
   const button = event.target.closest('[data-cancel]');
-  if (!button) return;
-  if (!requireRole('client')) return;
-  if (!confirm(t('confirmCancel'))) return;
-
+  if (!button || !requireRole('client') || !confirm(t('confirmCancel'))) return;
   loadLatest();
   const request = requestsOfClient(session.id).find(r => r.id === button.dataset.cancel);
   if (!request || !CANCELLABLE.includes(request.status)) { render(); return; }
-
   const before = request.status;
   request.status = 'cancelled';
   if (request.payment.status === 'paid') request.payment.status = 'refunded';
-
   const info = { patient: request.patientName };
   if (before === 'assigned') pushNotification({ role: 'nurse', id: request.nurseId }, 'nt_cancelled', info);
   if (before === 'open') pushNotification({ role: 'nurse' }, 'nt_cancelled', { patient: request.patientName, zoneId: request.zoneId });
   notifyAdminOfStatus(request);
-
   saveDb();
   playSound('cancel');
   toast(t('cancelledToast'));
@@ -1322,15 +1215,17 @@ $('#orderList').addEventListener('click', event => {
 });
 $('#newRequestBtn').addEventListener('click', () => { openRequestForm(); go('request'); });
 
-/* ============================== nurse ============================== */
-
+/* ============================== nurse registration + 15-day crim grace ============================== */
 const NURSE_LAST_STEP = 4;
 function startNurseRegistration(phone) {
   nurseStep = 1;
   nurseFiles = {};
+  nurseDocPreviews = {};
+  nurseCrimSkipped = false;
   $('#nurseForm').reset();
   $('#nurseForm').elements.phone.value = phone;
   $('#nurseError').textContent = '';
+  $('#crimSkipNotice').hidden = true;
   $$('.drop').forEach(refreshDropLabel);
   showNurseStep();
   go('nreg');
@@ -1349,28 +1244,66 @@ function refreshDropLabel(drop) {
 }
 const ALLOWED_DOCS = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 const MAX_DOC_BYTES = 5 * 1024 * 1024;
+
+function readFileAsPreview(file) {
+  return new Promise(resolve => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (result.length < 900000) resolve({ name: cleanText(file.name, 100), type: file.type, dataUrl: result });
+      else resolve({ name: cleanText(file.name, 100), type: file.type, dataUrl: '' });
+    };
+    reader.onerror = () => resolve({ name: cleanText(file.name, 100), type: file.type, dataUrl: '' });
+    reader.readAsDataURL(file);
+  });
+}
+
 $$('.drop input').forEach(input => {
-  input.addEventListener('change', () => {
+  input.addEventListener('change', async () => {
     const file = input.files[0];
     const allowed = file && ALLOWED_DOCS.includes(file.type) && file.size > 0 && file.size <= MAX_DOC_BYTES;
     if (file && !allowed) {
       input.value = '';
       nurseFiles[input.name] = '';
+      delete nurseDocPreviews[input.name];
       $('#nurseError').textContent = t('e_file');
-    } else {
-      nurseFiles[input.name] = file ? cleanText(file.name, 100) : '';
+    } else if (file) {
+      nurseFiles[input.name] = cleanText(file.name, 100);
+      nurseDocPreviews[input.name] = await readFileAsPreview(file);
+      if (input.name === 'crim') {
+        nurseCrimSkipped = false;
+        $('#crimSkipNotice').hidden = true;
+      }
       $('#nurseError').textContent = '';
+    } else {
+      nurseFiles[input.name] = '';
+      delete nurseDocPreviews[input.name];
     }
     refreshDropLabel(input.parentNode);
   });
 });
+
+$('#skipCrimBtn').addEventListener('click', () => {
+  nurseCrimSkipped = true;
+  nurseFiles.crim = '';
+  delete nurseDocPreviews.crim;
+  const crimInput = $('#nurseForm').elements.crim;
+  if (crimInput) {
+    crimInput.value = '';
+    refreshDropLabel(crimInput.parentNode);
+  }
+  $('#crimSkipNotice').hidden = false;
+  $('#nurseError').textContent = '';
+  toast(t('crimSkippedWarn'));
+});
+
 $('#nurseBack').addEventListener('click', () => { nurseStep--; showNurseStep(); });
 $('#nurseForm').addEventListener('submit', event => {
   event.preventDefault();
   const f = event.target.elements;
   const error = $('#nurseError');
   error.textContent = '';
-  const requiredFiles = { 2: ['idFront', 'idBack'], 3: ['license'], 4: ['crim'] }[nurseStep];
+  const requiredFiles = { 2: ['idFront', 'idBack'], 3: ['license'] }[nurseStep];
 
   if (nurseStep === 1) {
     const name = cleanText(f.name.value, 80);
@@ -1383,8 +1316,12 @@ $('#nurseForm').addEventListener('submit', event => {
   }
   if (requiredFiles && requiredFiles.some(name => !nurseFiles[name])) { error.textContent = t('e_files'); return; }
   if (nurseStep === 4) {
-    const daysOld = (Date.now() - new Date(f.crimDate.value)) / 86400000;
-    if (!f.crimDate.value || daysOld > 30 || daysOld < -1) { error.textContent = t('e_crim'); return; }
+    const hasCrimFile = Boolean(nurseFiles.crim);
+    if (!hasCrimFile && !nurseCrimSkipped) { error.textContent = t('e_crim'); return; }
+    if (hasCrimFile && f.crimDate.value) {
+      const daysOld = (Date.now() - new Date(f.crimDate.value)) / 86400000;
+      if (daysOld > 30 || daysOld < -1) { error.textContent = t('e_crim'); return; }
+    }
   }
   if (nurseStep < NURSE_LAST_STEP) { nurseStep++; showNurseStep(); return; }
   runOnce(event.target, () => finishNurseRegistration(f, error));
@@ -1393,8 +1330,9 @@ $('#nurseForm').addEventListener('submit', event => {
 async function finishNurseRegistration(f, error) {
   let pass;
   try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
-
   loadLatest();
+  const now = Date.now();
+  const skipped = !nurseFiles.crim && nurseCrimSkipped;
   const nurse = {
     id: newId(),
     login: cleanText(pendingLogin, 254).toLowerCase(),
@@ -1402,11 +1340,17 @@ async function finishNurseRegistration(f, error) {
     phone: cleanPhone(f.phone.value),
     pass,
     files: Object.assign({}, nurseFiles),
-    crimDate: f.crimDate.value,
-    createdAt: Date.now(),
+    docPreviews: Object.assign({}, nurseDocPreviews),
+    crimDate: f.crimDate.value || '',
+    crimSkipped: skipped,
+    crimSkippedAt: skipped ? now : 0,
+    crimDeadline: skipped ? (now + CRIM_GRACE_MS) : 0,
+    crimBlocked: false,
+    createdAt: now,
     status: 'pending',
     location: null,
     zoneId: '',
+    governorateId: '',
     locationUpdatedAt: 0
   };
   db.nurses.push(nurse);
@@ -1421,19 +1365,26 @@ async function finishNurseRegistration(f, error) {
 
 function nursePayLine(request) {
   if (request.status === 'cancelled') return '';
-  if (request.payment.method === 'cash') {
-    return '<p>💵 ' + t('collectCash').replace('{amount}', formatEgp(request.price.total)) + '</p>';
-  }
+  if (request.payment.method === 'cash') return '<p>💵 ' + t('collectCash').replace('{amount}', formatEgp(request.price.total)) + '</p>';
   return '<p>✅ ' + t('payPaid') + ' · ' + formatEgp(request.price.total) + '</p>';
 }
-function inboxCard(request, actions) {
+function inboxCard(item, actions) {
+  const request = item.request || item;
+  const distText = typeof item.distanceKm === 'number' && item.distanceKm < 9000
+    ? ' · ' + t('distanceKm').replace('{km}', item.distanceKm.toFixed(1))
+    : '';
+  const scopeBadge = item.sameZone
+    ? '<span class="badge">' + t('sameZoneBadge') + '</span> '
+    : (item.sameGov ? '<span class="badge pending">' + t('sameGovBadge') + '</span> ' : '');
+
   return '<article class="item ' + request.urgency + (request.status === 'cancelled' ? ' cancelled' : '') + '">' +
     (request.status === 'open' ? '<div class="radar"><i></i><i></i></div>' : '') +
     '<h4>' + escapeHtml(request.patientName) + ' <small>(' + escapeHtml(request.age) + ')</small></h4>' +
     '<p>' + t(request.visitType) + ' · ' + escapeHtml(needsText(request)) + '</p>' +
-    '<p>' + t(request.urgency) + ' · ' + escapeHtml(request.date) + '</p>' +
+    '<p>' + t(request.urgency) + ' · ' + escapeHtml(request.date) + ' · ' + escapeHtml(localizedZoneName(request.zoneId)) + escapeHtml(distText) + '</p>' +
     mapLink(request) +
     nursePayLine(request) +
+    scopeBadge +
     '<span class="badge ' + escapeHtml(request.status) + '">' + t('s_' + request.status) + '</span>' +
     (actions || '') + '</article>';
 }
@@ -1444,24 +1395,33 @@ function renderInbox() {
   if (!nurse) return;
 
   const banner = $('#nurseBanner');
-  if (nurse.status !== 'approved') {
+  if (nurse.crimBlocked) {
     banner.hidden = false;
+    banner.className = 'banner warn-banner';
+    banner.textContent = t('crimBlockedBanner');
+  } else if (nurse.status !== 'approved') {
+    banner.hidden = false;
+    banner.className = 'banner';
     banner.textContent = t('needApproval');
+  } else if (nurse.crimSkipped && !nurse.files.crim && nurse.crimDeadline) {
+    const daysLeft = Math.max(0, Math.ceil((nurse.crimDeadline - Date.now()) / 86400000));
+    banner.hidden = false;
+    banner.className = 'banner warn-banner';
+    banner.textContent = t('crimDaysLeft').replace('{days}', daysLeft) + ' — ' + t('crimSkippedWarn');
   } else if (!nurse.zoneId) {
     banner.hidden = false;
+    banner.className = 'banner';
     banner.textContent = t('enableGeoInZone');
   } else {
     banner.hidden = true;
   }
 
-  const open = (nurse.status === 'approved' && nurse.zoneId
-    ? db.requests.filter(r => r.status === 'open' && r.zoneId === nurse.zoneId)
-    : []
-  ).sort((a, b) => (a.urgency === 'urgent' ? 0 : 1) - (b.urgency === 'urgent' ? 0 : 1));
+  const canAccept = nurse.status === 'approved' && !nurse.crimBlocked;
+  const openRanked = (canAccept && window.TNNGeo) ? window.TNNGeo.rankOpenRequestsForNurse(db, nurse) : [];
   const mine = db.requests.filter(r => r.nurseId === nurse.id && r.status !== 'open');
 
   const cards = [
-    ...open.map(r => inboxCard(r, '<br><button class="btn" data-accept="' + escapeHtml(r.id) + '">' + t('accept') + '</button>')),
+    ...openRanked.map(item => inboxCard(item, '<br><button class="btn" data-accept="' + escapeHtml(item.request.id) + '">' + t('accept') + '</button>')),
     ...mine.map(r => inboxCard(r, r.status === 'assigned' ? '<br><button class="btn" data-done="' + escapeHtml(r.id) + '">' + t('complete') + '</button>' : ''))
   ];
   $('#inboxList').innerHTML = cards.join('') || '<p class="hint">' + t('none') + '</p>';
@@ -1470,8 +1430,7 @@ function renderInbox() {
 $('#inboxList').addEventListener('click', event => {
   const acceptId = event.target.dataset.accept;
   const doneId = event.target.dataset.done;
-  if (!acceptId && !doneId) return;
-  if (!requireRole('nurse')) return;
+  if (!acceptId && !doneId || !requireRole('nurse')) return;
 
   loadLatest();
   const nurse = currentProfile();
@@ -1479,20 +1438,17 @@ $('#inboxList').addEventListener('click', event => {
 
   if (acceptId) {
     if (nurse.status !== 'approved') { toast(t('notApproved')); return; }
+    if (nurse.crimBlocked) { toast(t('crimBlockedBanner')); return; }
     const request = db.requests.find(r => r.id === acceptId);
     if (request && request.status === 'open') {
-      if (nurse.zoneId && request.zoneId && nurse.zoneId !== request.zoneId) {
-        toast(t('zoneMismatch'));
-        return;
-      }
       request.status = 'assigned';
       request.nurseId = nurse.id;
+      request.assignedAt = Date.now();
       pushNotification({ role: 'client', id: request.userId }, 'nt_accepted', { patient: request.patientName, nurse: nurse.name });
       playSound('accept');
       notifyAdminOfStatus(request);
     }
   }
-
   if (doneId) {
     const request = db.requests.find(r => r.id === doneId && r.nurseId === nurse.id);
     if (request && request.status === 'assigned') {
@@ -1502,13 +1458,11 @@ $('#inboxList').addEventListener('click', event => {
       notifyAdminOfStatus(request);
     }
   }
-
   saveDb();
   render();
 });
 
 /* ============================== admin ============================== */
-
 function requestRow(r) {
   const buttons = '<button class="ghost" data-detail-req="' + escapeHtml(r.id) + '">' + t('details') + '</button>' +
     (r.status === 'review'
@@ -1522,11 +1476,11 @@ function requestRow(r) {
     t('s_' + r.status) + '</span></td><td>' + buttons + '</td></tr>';
 }
 function nurseRow(n) {
-  const docs = Object.values(n.files).filter(Boolean).length + '/4';
+  const docs = Object.values(n.files).filter(Boolean).length + '/4' + (n.crimSkipped && !n.files.crim ? ' (' + t('skippedCrim') + ')' : '');
   const buttons = '<button class="ghost" data-detail-nurse="' + escapeHtml(n.id) + '">' + t('details') + '</button>' +
     (n.status !== 'approved' ? '<button class="ghost" data-nurse-approve="' + escapeHtml(n.id) + '">' + t('approve') + '</button>' : '') +
     (n.status === 'pending' ? '<button class="ghost" data-nurse-reject="' + escapeHtml(n.id) + '">' + t('reject') + '</button>' : '');
-  return '<tr><td>' + escapeHtml(n.name) + '</td><td dir="ltr">' + escapeHtml(n.phone) + '</td><td>' + docs +
+  return '<tr><td>' + escapeHtml(n.name) + '</td><td dir="ltr">' + escapeHtml(n.phone) + '</td><td>' + escapeHtml(docs) +
     '</td><td><span class="badge ' + escapeHtml(n.status) + '">' + t(n.status) + '</span></td><td>' + buttons + '</td></tr>';
 }
 function adminRow(a) {
@@ -1537,16 +1491,12 @@ function renderAdmin() {
   if (!session || session.role !== 'admin') return;
   const count = status => db.requests.filter(r => r.status === status).length;
   const pendingNurses = db.nurses.filter(n => n.status === 'pending').length;
-
   const stats = [
     ['stTotal', db.requests.length], ['stReview', count('review')], ['stOpen', count('open')],
     ['stAssigned', count('assigned')], ['stDone', count('done')], ['stCancelled', count('cancelled')],
     ['stNurses', pendingNurses]
   ];
-  $('#adminStats').innerHTML = stats
-    .map(s => '<div class="stat"><b>' + s[1] + '</b><span>' + t(s[0]) + '</span></div>')
-    .join('');
-
+  $('#adminStats').innerHTML = stats.map(s => '<div class="stat"><b>' + s[1] + '</b><span>' + t(s[0]) + '</span></div>').join('');
   const head = keys => '<tr>' + keys.map(k => '<th>' + t(k) + '</th>').join('') + '</tr>';
   const tab = radioValue('adminTab');
   if (tab === 'nurses') {
@@ -1559,7 +1509,6 @@ function renderAdmin() {
 }
 $$('input[name="adminTab"]').forEach(radio => radio.addEventListener('change', renderAdmin));
 
-/* ---- details dialogs ---- */
 function detailList(rows) {
   return '<dl class="details">' + rows.map(row => '<dt>' + t(row[0]) + '</dt><dd>' + row[1] + '</dd>').join('') + '</dl>';
 }
@@ -1574,10 +1523,7 @@ function openRequestDetails(id) {
   const r = db.requests.find(x => x.id === id);
   if (!r) return;
   const client = db.users.find(u => u.id === r.userId);
-  const costLines = r.price.lines.map(l => t(l.key) + ': ' + formatEgp(l.amount)).join('<br>') +
-    '<br><b>' + t('total') + ': ' + formatEgp(r.price.total) + '</b>';
-
-  const zone = r.zoneId && window.TNNGeo ? window.TNNGeo.zoneById(r.zoneId) : null;
+  const costLines = r.price.lines.map(l => t(l.key) + ': ' + formatEgp(l.amount)).join('<br>') + '<br><b>' + t('total') + ': ' + formatEgp(r.price.total) + '</b>';
   const rows = [
     ['colPatient', escapeHtml(r.patientName) + ' (' + escapeHtml(r.age) + ')'],
     ['dob', escapeHtml(r.dob)],
@@ -1586,62 +1532,72 @@ function openRequestDetails(id) {
     ['visitNature', t(r.visitType)],
     ['colNeeds', escapeHtml(needsText(r))],
     ['colLoc', r.gps ? '<a href="' + mapLinkUrl(r.gps) + '" target="_blank" rel="noopener noreferrer">📍 ' + t('map') + '</a>' : '—'],
-    ['zoneLabel', zone ? escapeHtml(zone.zone.name_en) + (language === 'ar' ? ' / ' + escapeHtml(zone.zone.name_ar) : '') : '—'],
+    ['zoneLabel', escapeHtml(localizedZoneName(r.zoneId))],
     ['dAddress', r.addressNote ? escapeHtml(r.addressNote) : '—'],
     ['dCost', costLines],
     ['dPayment', methodLabel(r.payment.method) + ' · ' + paymentLabel(r)],
-    ['dClient', client ? escapeHtml(client.name) + ' · <span dir="ltr">' + escapeHtml(client.phone) + '</span>' + (client.email ? ' · ' + escapeHtml(client.email) : '') : '—'],
+    ['dClient', client ? escapeHtml(client.name) + ' · <span dir="ltr">' + escapeHtml(client.phone) + '</span>' : '—'],
     ['colNurse', r.nurseId ? escapeHtml(nurseName(r.nurseId)) : '—'],
     ['colStatus', '<span class="badge ' + escapeHtml(r.status) + '">' + t('s_' + r.status) + '</span>']
   ];
   const buttons = r.status === 'review'
-    ? '<button class="ghost" data-req-reject="' + escapeHtml(r.id) + '">' + t('reject') + '</button>' +
-      '<button class="btn" data-req-approve="' + escapeHtml(r.id) + '">' + t('approve') + '</button>'
+    ? '<button class="ghost" data-req-reject="' + escapeHtml(r.id) + '">' + t('reject') + '</button><button class="btn" data-req-approve="' + escapeHtml(r.id) + '">' + t('approve') + '</button>'
     : '';
   showDetails('detailRequest', rows, buttons);
 }
+
+function renderNurseDocsGallery(n) {
+  return '<div class="doc-grid">' + FILE_KEYS.map(key => {
+    const fileName = n.files && n.files[key];
+    const preview = n.docPreviews && n.docPreviews[key];
+    let body = '<span class="hint">' + (key === 'crim' && n.crimSkipped ? escapeHtml(t('crimMissingDoc')) : '—') + '</span>';
+    if (preview && preview.dataUrl && preview.type && preview.type.startsWith('image/')) {
+      body = '<a href="' + preview.dataUrl + '" target="_blank" rel="noopener noreferrer"><img class="doc-thumb" src="' + preview.dataUrl + '" alt="' + escapeHtml(t(key)) + '"></a><small>' + escapeHtml(preview.name || fileName) + '</small>';
+    } else if (preview && preview.dataUrl) {
+      body = '<a href="' + preview.dataUrl + '" download="' + escapeHtml(preview.name || (key + '.pdf')) + '">' + escapeHtml(t('openDoc')) + '</a><small>' + escapeHtml(preview.name || fileName) + '</small>';
+    } else if (fileName) {
+      body = '<small>' + escapeHtml(fileName) + '</small>';
+    }
+    return '<div class="doc-card"><b>' + escapeHtml(t(key)) + '</b>' + body + '</div>';
+  }).join('') + '</div>';
+}
+
 function openNurseDetails(id) {
   if (!requireRole('admin')) return;
   const n = db.nurses.find(x => x.id === id);
   if (!n) return;
-  const files = FILE_KEYS.map(key => t(key) + ': ' + (n.files[key] ? escapeHtml(n.files[key]) : '—')).join('<br>');
-  const zone = n.zoneId && window.TNNGeo ? window.TNNGeo.zoneById(n.zoneId) : null;
+  const crimStatus = n.crimBlocked
+    ? '<span class="badge rejected">' + escapeHtml(t('crimBlockedBanner')) + '</span>'
+    : (n.crimSkipped && !n.files.crim
+      ? '<span class="badge pending">' + escapeHtml(t('crimDaysLeft').replace('{days}', Math.max(0, Math.ceil((n.crimDeadline - Date.now()) / 86400000)))) + '</span>'
+      : '✓');
   const rows = [
     ['colName', escapeHtml(n.name)],
     ['colPhone', '<span dir="ltr">' + escapeHtml(n.phone) + '</span>'],
-    ['colDocs', files],
+    ['crim', crimStatus],
     ['dCrim', n.crimDate ? escapeHtml(n.crimDate) : '—'],
-    ['zoneLabel', zone ? escapeHtml(zone.zone.name_en) + (language === 'ar' ? ' / ' + escapeHtml(zone.zone.name_ar) : '') : '—'],
+    ['zoneLabel', escapeHtml(localizedZoneName(n.zoneId))],
     ['dRegistered', n.createdAt ? formatTime(n.createdAt) : '—'],
-    ['colStatus', '<span class="badge ' + escapeHtml(n.status) + '">' + t(n.status) + '</span>']
+    ['colStatus', '<span class="badge ' + escapeHtml(n.status) + '">' + t(n.status) + '</span>'],
+    ['colDocs', renderNurseDocsGallery(n)]
   ];
   const buttons = (n.status === 'pending' ? '<button class="ghost" data-nurse-reject="' + escapeHtml(n.id) + '">' + t('reject') + '</button>' : '') +
     (n.status !== 'approved' ? '<button class="btn" data-nurse-approve="' + escapeHtml(n.id) + '">' + t('approve') + '</button>' : '');
   showDetails('detailNurse', rows, buttons);
 }
 
-/* ---- approving / rejecting ---- */
 function reviewRequest(id, approve) {
   if (!requireRole('admin')) return;
   loadLatest();
   const request = db.requests.find(r => r.id === id);
   if (!request || request.status !== 'review') { render(); return; }
-
   request.status = approve ? 'open' : 'rejected';
   if (!approve && request.payment.status === 'paid') request.payment.status = 'refunded';
-
   pushNotification({ role: 'client', id: request.userId }, approve ? 'nt_reqApproved' : 'nt_reqRejected', { patient: request.patientName });
-
   if (approve) {
-    const match = window.TNNGeo ? window.TNNGeo.dispatchRequest(db, request) : null;
-    if (match) {
-      pushNotification({ role: 'nurse', id: match.nurse.id }, 'nt_newRequest', { patient: request.patientName, urgency: request.urgency, zoneId: request.zoneId });
-      pushNotification({ role: 'client', id: request.userId }, 'nt_accepted', { patient: request.patientName, nurse: match.nurse.name });
-    } else {
-      pushNotification({ role: 'nurse' }, 'nt_newRequest', { patient: request.patientName, urgency: request.urgency, zoneId: request.zoneId });
-    }
+    if (window.TNNGeo) window.TNNGeo.classifyRequestLocation(request);
+    pushNotification({ role: 'nurse' }, 'nt_newRequest', { patient: request.patientName, urgency: request.urgency, zoneId: request.zoneId });
   }
-
   saveDb();
   toast(t(approve ? 'reqApproved' : 'reqRejected'));
   render();
@@ -1662,7 +1618,6 @@ function handleAdminAction(event) {
   if (!requireRole('admin')) return;
   if (data.detailReq) { openRequestDetails(data.detailReq); return; }
   if (data.detailNurse) { openNurseDetails(data.detailNurse); return; }
-
   const detail = $('#detailDialog');
   if (data.closeDetail) { detail.close(); return; }
   if (data.reqApprove) reviewRequest(data.reqApprove, true);
@@ -1675,7 +1630,6 @@ function handleAdminAction(event) {
 $('#adminTable').addEventListener('click', handleAdminAction);
 $('#detailActions').addEventListener('click', handleAdminAction);
 
-/* ---- admin account ---- */
 function renderAdminAccount() {
   const admin = currentAdmin();
   $('#currentUsername').textContent = admin ? admin.username : '';
@@ -1695,19 +1649,14 @@ $('#usernameForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
     if (!requireRole('admin')) return;
-    const f = event.target.elements;
-    const error = $('#usernameError');
-    const username = cleanText(f.username.value, 32);
-    const current = f.current.value;
+    const f = event.target.elements, error = $('#usernameError');
+    const username = cleanText(f.username.value, 32), current = f.current.value;
     f.current.value = '';
-
     if (!USERNAME_PATTERN.test(username)) { error.textContent = t('e_username'); return; }
     loadLatest();
     const admin = currentAdmin();
-    if (!admin) return;
-    if (db.admins.some(a => a.id !== admin.id && a.username.toLowerCase() === username.toLowerCase())) { error.textContent = t('e_usernameTaken'); return; }
+    if (!admin || db.admins.some(a => a.id !== admin.id && a.username.toLowerCase() === username.toLowerCase())) { error.textContent = t('e_usernameTaken'); return; }
     if (!(await verifyLogin('admin-change:' + admin.id, current, admin.pass, error, 'e_current'))) return;
-
     loadLatest();
     const latest = currentAdmin();
     if (!latest) return;
@@ -1719,24 +1668,18 @@ $('#usernameForm').addEventListener('submit', event => {
     toast(t('usernameSaved'));
   });
 });
-
 $('#phoneForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
     if (!requireRole('admin')) return;
-    const f = event.target.elements;
-    const error = $('#phoneError');
-    const phone = cleanPhone(f.phone.value);
-    const current = f.current.value;
+    const f = event.target.elements, error = $('#phoneError');
+    const phone = cleanPhone(f.phone.value), current = f.current.value;
     f.current.value = '';
-
     if (!PHONE_PATTERN.test(phone)) { error.textContent = t('e_phone'); return; }
     loadLatest();
     const admin = currentAdmin();
-    if (!admin) return;
-    if (db.admins.some(a => a.id !== admin.id && (a.phone === phone || a.username === phone))) { error.textContent = t('e_dupAdmin'); return; }
+    if (!admin || db.admins.some(a => a.id !== admin.id && (a.phone === phone || a.username === phone))) { error.textContent = t('e_dupAdmin'); return; }
     if (!(await verifyLogin('admin-change:' + admin.id, current, admin.pass, error, 'e_current'))) return;
-
     loadLatest();
     const latest = currentAdmin();
     if (!latest) return;
@@ -1747,24 +1690,17 @@ $('#phoneForm').addEventListener('submit', event => {
     toast(t('phoneSaved'));
   });
 });
-
 $('#passwordForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
     if (!requireRole('admin')) return;
-    const form = event.target;
-    const f = form.elements;
-    const error = $('#passwordError');
-    const current = f.current.value;
-    const next = f.password.value;
-
+    const form = event.target, f = form.elements, error = $('#passwordError');
+    const current = f.current.value, next = f.password.value;
     if (!checkNewPassword(form, error)) return;
     if (next === current) { error.textContent = t('e_samePw'); return; }
     loadLatest();
     const admin = currentAdmin();
-    if (!admin) return;
-    if (!(await verifyLogin('admin-change:' + admin.id, current, admin.pass, error, 'e_current'))) return;
-
+    if (!admin || !(await verifyLogin('admin-change:' + admin.id, current, admin.pass, error, 'e_current'))) return;
     let pass;
     try { pass = await makePassword(next); } catch (e) { error.textContent = t('e_crypto'); return; }
     loadLatest();
@@ -1777,17 +1713,12 @@ $('#passwordForm').addEventListener('submit', event => {
     toast(t('passwordSaved'));
   });
 });
-
 $('#adminAddForm').addEventListener('submit', event => {
   event.preventDefault();
   runOnce(event.target, async () => {
     if (!requireRole('admin')) return;
-    const form = event.target;
-    const f = form.elements;
-    const error = $('#adminAddError');
-    const name = cleanText(f.fullName.value, 80);
-    const phone = cleanPhone(f.phone.value);
-
+    const form = event.target, f = form.elements, error = $('#adminAddError');
+    const name = cleanText(f.fullName.value, 80), phone = cleanPhone(f.phone.value);
     if (!name || !phone || !f.dob.value) { error.textContent = t('e_req'); return; }
     if (name.length < 2) { error.textContent = t('e_name'); return; }
     if (!PHONE_PATTERN.test(phone)) { error.textContent = t('e_phone'); return; }
@@ -1796,11 +1727,8 @@ $('#adminAddForm').addEventListener('submit', event => {
     if (!checkNewPassword(form, error)) return;
     loadLatest();
     if (db.admins.some(a => a.phone === phone || a.username.toLowerCase() === phone)) { error.textContent = t('e_dupAdmin'); return; }
-
     let pass;
     try { pass = await makePassword(f.password.value); } catch (e) { error.textContent = t('e_crypto'); return; }
-    loadLatest();
-    if (db.admins.some(a => a.phone === phone || a.username.toLowerCase() === phone)) { error.textContent = t('e_dupAdmin'); return; }
     db.admins.push({ id: newId(), name, phone, dob: f.dob.value, username: phone, pass, createdAt: Date.now() });
     saveDb();
     form.reset();
@@ -1810,8 +1738,6 @@ $('#adminAddForm').addEventListener('submit', event => {
     go('admin');
   });
 });
-
-/* ============================== side menu ============================== */
 
 function openDrawer() {
   renderChrome();
@@ -1825,32 +1751,26 @@ function closeDrawer() {
   $('#drawer').setAttribute('aria-hidden', 'true');
   $('#scrim').classList.remove('show');
 }
-
 function renderDrawerRequests() {
   if (!session) return;
   const isNurse = session.role === 'nurse';
   $('#requestsTitle').textContent = t(isNurse ? 'newReqs' : 'requests');
-
   const profile = currentProfile();
   const rows = isNurse
-    ? (profile && profile.status === 'approved' && profile.zoneId
-        ? db.requests.filter(r => r.status === 'open' && r.zoneId === profile.zoneId)
+    ? ((profile && profile.status === 'approved' && !profile.crimBlocked && window.TNNGeo)
+        ? window.TNNGeo.rankOpenRequestsForNurse(db, profile).map(x => x.request)
         : [])
     : requestsOfClient(session.id);
-
   $('#drawerRequests').innerHTML = rows.slice(0, 3).map(r =>
     '<div class="mini"><span>' + escapeHtml(r.patientName) + '</span><span class="badge ' + escapeHtml(r.status) + '">' + t('s_' + r.status) + '</span></div>'
   ).join('') || '<p class="hint">' + t('none') + '</p>';
-
   const activeCount = isNurse ? rows.length : rows.filter(r => CANCELLABLE.includes(r.status)).length;
   const badge = $('#menuBadge');
   badge.hidden = !activeCount;
   badge.textContent = activeCount;
 }
-
 function togglePanel(buttonId, panelId) {
-  const button = $(buttonId);
-  const panel = $(panelId);
+  const button = $(buttonId), panel = $(panelId);
   panel.hidden = !panel.hidden;
   button.classList.toggle('open', !panel.hidden);
   button.setAttribute('aria-expanded', String(!panel.hidden));
@@ -1870,35 +1790,22 @@ $('#drawerActions').addEventListener('click', event => {
   if (action === 'inbox') go('inbox');
   if (action === 'shareLocation') {
     const nurse = currentProfile();
-    if (nurse) {
-      capturePosition(
-        point => { saveNurseLocation(nurse, point); toast(t('gpsOk')); },
-        () => toast(t('gpsErr'))
-      );
-    }
+    if (nurse) capturePosition(point => { saveNurseLocation(nurse, point); toast(t('gpsOk')); }, () => toast(t('gpsErr')));
   }
 });
-$$('input[name="density"]').forEach(radio => {
-  radio.addEventListener('change', () => setDensity(radioValue('density')));
-});
+$$('input[name="density"]').forEach(radio => radio.addEventListener('change', () => setDensity(radioValue('density'))));
 $('#menuBtn').addEventListener('click', openDrawer);
 $('#drawerClose').addEventListener('click', closeDrawer);
 $('#scrim').addEventListener('click', closeDrawer);
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { closeDrawer(); toggleNotifPanel(false); }
-});
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { closeDrawer(); toggleNotifPanel(false); } });
 
 $('#photoInput').addEventListener('change', event => {
-  const file = event.target.files[0];
-  const profile = currentProfile();
+  const file = event.target.files[0], profile = currentProfile();
   if (!file || !profile) return;
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024) {
-    event.target.value = '';
-    toast(t('e_photo'));
-    return;
+    event.target.value = ''; toast(t('e_photo')); return;
   }
-  const image = new Image();
-  const url = URL.createObjectURL(file);
+  const image = new Image(), url = URL.createObjectURL(file);
   image.onload = () => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 160;
@@ -1907,81 +1814,53 @@ $('#photoInput').addEventListener('change', event => {
     URL.revokeObjectURL(url);
     loadLatest();
     const owner = currentProfile();
-    if (owner) {
-      owner.photo = cleanPhoto(canvas.toDataURL('image/jpeg', 0.8));
-      saveDb();
-      renderChrome();
-    }
+    if (owner) { owner.photo = cleanPhoto(canvas.toDataURL('image/jpeg', 0.8)); saveDb(); renderChrome(); }
   };
   image.onerror = () => { URL.revokeObjectURL(url); toast(t('e_photo')); };
   image.src = url;
 });
 
 function logOut() {
-  session = null;
-  clearTimeout(idleTimer);
-  resetRequest = null;
-  pendingLogin = '';
-  seenNotificationIds = null;
-  lastUnreadCount = 0;
-  nurseStep = 1;
-  nurseFiles = {};
-
+  session = null; clearTimeout(idleTimer); resetRequest = null; pendingLogin = '';
+  seenNotificationIds = null; lastUnreadCount = 0; nurseStep = 1; nurseFiles = {}; nurseDocPreviews = {}; nurseCrimSkipped = false;
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
-
   $$('form').forEach(form => form.reset());
   [infoPlace, requestPlace].forEach(resetPlace);
   $$('.drop').forEach(refreshDropLabel);
   $$('.err').forEach(el => { el.textContent = ''; });
   ['orderList', 'inboxList', 'drawerRequests', 'adminTable', 'adminStats'].forEach(id => { $('#' + id).innerHTML = ''; });
-  $('#otherNeedText').hidden = true;
-  $('#priceBox').hidden = true;
-  $('#notifList').innerHTML = '';
-  $('#notifPanel').hidden = true;
-  $('#avatar').style.backgroundImage = '';
-  $('#profileName').textContent = '';
-  $('#profileLogin').textContent = '';
+  $('#otherNeedText').hidden = true; $('#priceBox').hidden = true; $('#crimSkipNotice').hidden = true;
+  $('#notifList').innerHTML = ''; $('#notifPanel').hidden = true;
+  $('#avatar').style.backgroundImage = ''; $('#profileName').textContent = ''; $('#profileLogin').textContent = '';
   ['#layoutPanel', '#settingsPanel'].forEach(sel => { $(sel).hidden = true; });
   ['#layoutToggle', '#settingsToggle'].forEach(sel => { $(sel).classList.remove('open'); });
   setDensity(readStore('tnn-density'));
-  updateLoginForm();
-  refreshPasswordForms();
-  showNurseStep();
-  $('#forgotPhoneForm').hidden = false;
-  $('#forgotCodeForm').hidden = true;
-  $('#currentUsername').textContent = '';
+  updateLoginForm(); refreshPasswordForms(); showNurseStep();
+  $('#forgotPhoneForm').hidden = false; $('#forgotCodeForm').hidden = true; $('#currentUsername').textContent = '';
   go('login');
 }
 function manualLogOut() { playSound('logout'); logOut(); }
 $('#drawerLogout').addEventListener('click', manualLogOut);
 $('#logoutBtn').addEventListener('click', manualLogOut);
 
-/* ============================== notifications ============================== */
-
 const NOTIFICATION_ICONS = {
   nt_accepted: '✅', nt_newRequest: '🩺', nt_cancelled: '❌', nt_newNurse: '👩‍⚕️', nt_status: '🔄',
   nt_reqApproved: '👍', nt_reqRejected: '🚫', nt_done: '🎉', nt_nurseApproved: '✅', nt_nurseRejected: '🚫'
 };
-
 function pushNotification(audience, type, params) {
   db.notifications.unshift({ id: newId(), audience, type, params: params || {}, createdAt: Date.now(), readBy: [] });
   if (db.notifications.length > 200) db.notifications.length = 200;
 }
-function notifyAdminOfStatus(request) {
-  pushNotification({ role: 'admin' }, 'nt_status', { patient: request.patientName, status: request.status });
-}
-function sessionKey() {
-  return session.role + ':' + (session.id || 'admin');
-}
+function notifyAdminOfStatus(request) { pushNotification({ role: 'admin' }, 'nt_status', { patient: request.patientName, status: request.status }); }
+function sessionKey() { return session.role + ':' + (session.id || 'admin'); }
 function myNotifications() {
   if (!session) return [];
   const profile = currentProfile();
-  const hidePatientData = session.role === 'nurse' && !(profile && profile.status === 'approved');
+  const hidePatientData = session.role === 'nurse' && !(profile && profile.status === 'approved' && !profile.crimBlocked);
   return db.notifications.filter(n => {
     if (n.audience.role !== session.role) return false;
     if (n.audience.id && n.audience.id !== session.id) return false;
     if (hidePatientData && PATIENT_NOTIFICATIONS.includes(n.type)) return false;
-    // Zone filter for nurse broadcast notifications (no audience.id, i.e. sent to all nurses)
     if (session.role === 'nurse' && n.type === 'nt_newRequest' && !n.audience.id) {
       if (!profile || !profile.zoneId) return false;
       if (n.params.zoneId && n.params.zoneId !== profile.zoneId) return false;
@@ -1989,10 +1868,7 @@ function myNotifications() {
     return true;
   });
 }
-function unreadNotifications() {
-  const key = sessionKey();
-  return myNotifications().filter(n => !n.readBy.includes(key));
-}
+function unreadNotifications() { const key = sessionKey(); return myNotifications().filter(n => !n.readBy.includes(key)); }
 function notificationText(notification) {
   const params = Object.assign({}, notification.params);
   if (params.urgency) params.urgency = t(params.urgency);
@@ -2007,18 +1883,12 @@ function renderNotifications() {
   const bell = $('#bellBtn');
   bell.hidden = !session;
   if (!session) return;
-
   const unread = unreadNotifications().length;
   const badge = $('#bellBadge');
   badge.hidden = !unread;
   badge.textContent = unread > 9 ? '9+' : unread;
-  if (unread > lastUnreadCount) {
-    bell.classList.remove('ring');
-    void bell.offsetWidth;
-    bell.classList.add('ring');
-  }
+  if (unread > lastUnreadCount) { bell.classList.remove('ring'); void bell.offsetWidth; bell.classList.add('ring'); }
   lastUnreadCount = unread;
-
   const key = sessionKey();
   $('#notifList').innerHTML = myNotifications().slice(0, 30).map(n =>
     '<button class="notif' + (n.readBy.includes(key) ? '' : ' unread') + '" data-notif="' + escapeHtml(n.id) + '">' +
@@ -2026,18 +1896,10 @@ function renderNotifications() {
     '<span class="body">' + escapeHtml(notificationText(n)) + '<small>' + formatTime(n.createdAt) + '</small></span></button>'
   ).join('') || '<p class="hint">' + t('noNotifs') + '</p>';
 }
-function markRead(list) {
-  loadLatest();
-  const key = sessionKey();
-  list.forEach(n => { if (!n.readBy.includes(key)) n.readBy.push(key); });
-  saveDb();
-  renderNotifications();
-}
+function markRead(list) { loadLatest(); const key = sessionKey(); list.forEach(n => { if (!n.readBy.includes(key)) n.readBy.push(key); }); saveDb(); renderNotifications(); }
 function toggleNotifPanel(open) {
-  const panel = $('#notifPanel');
-  const show = open === undefined ? panel.hidden : open;
-  panel.hidden = !show;
-  $('#bellBtn').setAttribute('aria-expanded', String(show));
+  const panel = $('#notifPanel'), show = open === undefined ? panel.hidden : open;
+  panel.hidden = !show; $('#bellBtn').setAttribute('aria-expanded', String(show));
 }
 function openNotificationTarget(notification) {
   if (session.role === 'client') go('orders');
@@ -2048,40 +1910,26 @@ function openNotificationTarget(notification) {
     go('admin');
   }
 }
-$('#bellBtn').addEventListener('click', event => {
-  event.stopPropagation();
-  toggleNotifPanel();
-});
-document.addEventListener('click', event => {
-  if (!$('#notifPanel').hidden && !event.target.closest('#notifPanel')) toggleNotifPanel(false);
-});
+$('#bellBtn').addEventListener('click', event => { event.stopPropagation(); toggleNotifPanel(); });
+document.addEventListener('click', event => { if (!$('#notifPanel').hidden && !event.target.closest('#notifPanel')) toggleNotifPanel(false); });
 $('#notifReadAll').addEventListener('click', () => markRead(myNotifications()));
 $('#notifList').addEventListener('click', event => {
   const item = event.target.closest('[data-notif]');
   if (!item) return;
   const notification = myNotifications().find(n => n.id === item.dataset.notif);
   if (!notification) return;
-  markRead([notification]);
-  toggleNotifPanel(false);
-  openNotificationTarget(notification);
+  markRead([notification]); toggleNotifPanel(false); openNotificationTarget(notification);
 });
-function askNotificationPermission() {
-  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-}
+function askNotificationPermission() { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); }
 function showAlert(notification) {
   const text = notificationText(notification);
   toast('🔔 ' + text);
-  if ('Notification' in window && Notification.permission === 'granted') {
-    new Notification(t('brand'), { body: text });
-  }
+  if ('Notification' in window && Notification.permission === 'granted') new Notification(t('brand'), { body: text });
 }
 function announceNewNotifications() {
   if (!session) { seenNotificationIds = null; return; }
   const all = myNotifications();
-  if (seenNotificationIds) {
-    const fresh = all.filter(n => !seenNotificationIds.includes(n.id)).reverse();
-    fresh.slice(-3).forEach(showAlert);
-  }
+  if (seenNotificationIds) all.filter(n => !seenNotificationIds.includes(n.id)).reverse().slice(-3).forEach(showAlert);
   seenNotificationIds = all.map(n => n.id);
 }
 function syncFromStorage() {
@@ -2094,41 +1942,27 @@ function syncFromStorage() {
 window.addEventListener('storage', syncFromStorage);
 setInterval(syncFromStorage, 3000);
 
-/* ============================== start-up ============================== */
-
 document.addEventListener('click', event => {
   const button = event.target.closest('.btn');
   if (!button) return;
-  const box = button.getBoundingClientRect();
-  const size = Math.max(box.width, box.height);
+  const box = button.getBoundingClientRect(), size = Math.max(box.width, box.height);
   const ripple = document.createElement('i');
   ripple.className = 'rip';
   ripple.style.cssText = 'width:' + size + 'px;height:' + size + 'px;left:' + (event.clientX - box.left - size / 2) + 'px;top:' + (event.clientY - box.top - size / 2) + 'px';
   button.append(ripple);
   setTimeout(() => ripple.remove(), 600);
 });
-
-document.addEventListener('click', event => {
-  const button = event.target.closest('[data-go]');
-  if (button) go(button.dataset.go);
-});
-
+document.addEventListener('click', event => { const button = event.target.closest('[data-go]'); if (button) go(button.dataset.go); });
 $('#homeBtn').addEventListener('click', () => {
   if (!session) go('login');
   else if (session.role === 'client') go('orders');
   else if (session.role === 'nurse') go('inbox');
   else go('admin');
 });
-
-$('#themeBtn').addEventListener('click', () => {
-  setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
-});
+$('#themeBtn').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
 $('#darkToggle').addEventListener('change', event => setTheme(event.target.checked ? 'dark' : 'light'));
 $('#soundToggle').checked = soundEnabled();
-$('#soundToggle').addEventListener('change', event => {
-  writeStore('tnn-sound', event.target.checked);
-  playSound('submit');
-});
+$('#soundToggle').addEventListener('change', event => { writeStore('tnn-sound', event.target.checked); playSound('submit'); });
 $('#langSelect').addEventListener('change', event => setLanguage(event.target.value));
 $('#drawerLang').addEventListener('change', event => setLanguage(event.target.value));
 
@@ -2142,12 +1976,17 @@ function resetIdleTimer() {
   if (!session) return;
   idleTimer = setTimeout(() => { logOut(); toast(t('idleOut')); }, IDLE_LIMIT_MS);
 }
-['click', 'keydown', 'touchstart', 'scroll'].forEach(name =>
-  document.addEventListener(name, resetIdleTimer, { passive: true })
-);
+['click', 'keydown', 'touchstart', 'scroll'].forEach(name => document.addEventListener(name, resetIdleTimer, { passive: true }));
 
 (async () => {
   await ensureBootstrapAdmin();
+  if (window.TNNBackend && typeof window.TNNBackend.pullState === 'function') {
+    const remote = await window.TNNBackend.pullState();
+    if (remote && typeof remote === 'object') {
+      db = normalizeDb(remote);
+      writeStore(DB_KEY, db);
+    }
+  }
   applyLanguage();
   go('login');
 })();
