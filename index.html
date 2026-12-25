@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>The New Nurse</title>
+
+  <!-- Only this site's own files may run or load; the only external page allowed is the OpenStreetMap map frame. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; frame-src https://www.openstreetmap.org; connect-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="bg-art" aria-hidden="true"><i></i><i></i><i></i></div>
+
+<!-- ============ Header ============ -->
+<header class="top">
+  <button class="brand" id="homeBtn" aria-label="The New Nurse">
+    <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+      <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1a56c4"/><stop offset="1" stop-color="#1f84d8"/></linearGradient></defs>
+      <rect width="24" height="24" rx="7" fill="url(#lg)"/>
+      <path d="M10 5h4v5h5v4h-5v5h-4v-5H5v-4h5z" fill="#fff"/>
+    </svg>
+    <span class="brand-text" data-i18n="brand"></span>
+  </button>
+
+  <div class="tools">
+    <select id="langSelect" aria-label="Language"></select>
+    <button id="themeBtn" class="icon" aria-label="Light / dark mode">◐</button>
+    <button id="bellBtn" class="icon" hidden aria-label="Notifications" aria-expanded="false">🔔<span id="bellBadge" class="dot" hidden></span></button>
+    <button id="logoutBtn" class="ghost" hidden data-i18n="logout"></button>
+    <button id="menuBtn" class="icon" hidden aria-label="Menu">☰<span id="menuBadge" class="dot" hidden></span></button>
+  </div>
+</header>
+
+<!-- ============ Notifications panel (opens from the bell) ============ -->
+<div id="notifPanel" hidden role="region" aria-label="Notifications">
+  <div class="notif-head">
+    <b data-i18n="notifications"></b>
+    <button class="link" id="notifReadAll" data-i18n="markRead"></button>
+  </div>
+  <div id="notifList"></div>
+</div>
+
+<main>
+
+  <!-- ============ 1. Login ============ -->
+  <section class="view" id="view-login">
+    <div class="split">
+      <div class="hero">
+        <img src="img.webp" alt="">
+        <svg class="ecg" viewBox="0 0 300 60" aria-hidden="true"><polyline points="0,30 70,30 85,30 95,8 110,52 122,30 190,30 205,30 215,14 226,44 236,30 300,30"/></svg>
+        <h1 data-i18n="tagline"></h1>
+      </div>
+
+      <form class="card" id="loginForm" novalidate>
+        <h2 data-i18n="login"></h2>
+
+        <div class="seg">
+          <label><input type="radio" name="role" value="client" checked><span data-i18n="rClient"></span></label>
+          <label><input type="radio" name="role" value="nurse"><span data-i18n="rNurse"></span></label>
+        </div>
+
+        <div class="seg">
+          <label><input type="radio" name="method" value="phone" checked><span data-i18n="byPhone"></span></label>
+          <label><input type="radio" name="method" value="email"><span data-i18n="byEmail"></span></label>
+        </div>
+
+        <label class="fld"><span id="identLabel"></span>
+          <input id="identInput" name="ident" maxlength="254" dir="ltr" autocomplete="username" required>
+        </label>
+
+        <label class="fld"><span data-i18n="password"></span>
+          <input type="password" name="password" autocomplete="current-password" maxlength="128">
+        </label>
+
+        <button type="button" class="link" id="goForgot" data-i18n="forgotLink"></button>
+        <p class="err" id="loginError"></p>
+        <button class="btn" data-i18n="cont"></button>
+        <button type="button" class="btn alt" id="goSignup" data-i18n="createAccountBtn"></button>
+        <button type="button" class="link" id="goAdmin" data-i18n="adminLink"></button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ============ Forgot password: recovery by phone number ============ -->
+  <section class="view" id="view-forgot">
+    <div class="card narrow">
+      <h2 id="forgotTitleUser" data-i18n="forgotTitle"></h2>
+      <h2 id="forgotTitleAdmin" data-i18n="adminForgotTitle" hidden></h2>
+
+      <form id="forgotPhoneForm" novalidate>
+        <p class="hint" id="forgotIntroUser" data-i18n="forgotIntro"></p>
+        <p class="hint" id="forgotIntroAdmin" data-i18n="adminForgotIntro" hidden></p>
+        <div class="seg" id="resetRoleRow">
+          <label><input type="radio" name="resetRole" value="client" checked><span data-i18n="rClient"></span></label>
+          <label><input type="radio" name="resetRole" value="nurse"><span data-i18n="rNurse"></span></label>
+        </div>
+        <label class="fld"><span data-i18n="phoneL"></span><input name="phone" type="tel" dir="ltr" maxlength="20" autocomplete="tel" required></label>
+        <p class="err" id="forgotPhoneError"></p>
+        <button class="btn" data-i18n="sendCode"></button>
+      </form>
+
+      <form id="forgotCodeForm" data-password-form hidden novalidate>
+        <p class="hint" id="codeSentMsg"></p>
+        <div class="demo-code" id="demoCode" hidden>
+          <span data-i18n="demoCodeNote"></span> <b id="demoCodeValue" dir="ltr"></b>
+        </div>
+        <label class="fld"><span data-i18n="codeLabel"></span><input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" dir="ltr" required></label>
+        <label class="fld"><span data-i18n="password"></span><input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <div class="meter"><i></i><i></i><i></i><i></i></div>
+        <div class="pw-line"><span><span data-i18n="pwStrength"></span>: <b class="pw-label"></b></span></div>
+        <label class="fld"><span data-i18n="passwordConfirm"></span><input name="confirm" type="password" autocomplete="new-password" maxlength="128" required></label>
+        <div class="pw-line"><span class="pw-match"></span></div>
+        <label class="fld" id="resetUsernameRow" hidden><span data-i18n="resetUsernameOpt"></span><input name="username" maxlength="32" dir="ltr" autocomplete="username"></label>
+        <p class="err" id="forgotCodeError"></p>
+        <button class="btn" data-i18n="resetPassword"></button>
+        <button type="button" class="link" id="resendCode" data-i18n="resendCode"></button>
+      </form>
+
+      <button type="button" class="link" id="forgotBackUser" data-go="login" data-i18n="back"></button>
+      <button type="button" class="link" id="forgotBackAdmin" data-go="adminlogin" data-i18n="back" hidden></button>
+    </div>
+  </section>
+
+  <!-- ============ 2a. Create account (clients) ============ -->
+  <section class="view" id="view-signup">
+    <form class="card narrow" id="signupForm" data-password-form novalidate>
+      <h2 data-i18n="caTitle"></h2>
+      <label class="fld"><span data-i18n="fullName"></span><input name="fullName" maxlength="80" autocomplete="name" required></label>
+      <label class="fld"><span data-i18n="phone"></span><input name="phone" maxlength="20" type="tel" dir="ltr" autocomplete="tel" required></label>
+      <label class="fld"><span data-i18n="emailOpt"></span><input name="email" maxlength="254" type="email" dir="ltr" autocomplete="email"></label>
+      <label class="fld"><span data-i18n="dob"></span><input name="dob" type="date" required></label>
+      <label class="fld"><span data-i18n="gender"></span>
+        <select name="gender" required>
+          <option value="" data-i18n="choose"></option>
+          <option value="male" data-i18n="male"></option>
+          <option value="female" data-i18n="female"></option>
+        </select>
+      </label>
+      <label class="fld"><span data-i18n="password"></span><input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <div class="meter"><i></i><i></i><i></i><i></i></div>
+      <div class="pw-line"><span><span data-i18n="pwStrength"></span>: <b class="pw-label"></b></span></div>
+      <label class="fld"><span data-i18n="passwordConfirm"></span><input name="confirm" type="password" autocomplete="new-password" maxlength="128" required></label>
+      <div class="pw-line"><span class="pw-match"></span></div>
+      <p class="err" id="signupError"></p>
+      <button class="btn" data-i18n="signUp"></button>
+      <button type="button" class="link" data-go="login" data-i18n="back"></button>
+    </form>
+  </section>
+
+  <!-- ============ 2b. Basic info (new client signing in by phone) ============ -->
+  <section class="view" id="view-info">
+    <form class="card narrow" id="infoForm" data-password-form novalidate>
+      <h2 data-i18n="regTitle"></h2>
+      <div class="row">
+        <label class="fld"><span data-i18n="first"></span><input name="first" maxlength="80" required></label>
+        <label class="fld"><span data-i18n="last"></span><input name="last" maxlength="80" required></label>
+      </div>
+      <label class="fld"><span data-i18n="phone"></span><input name="phone" maxlength="20" type="tel" dir="ltr" required></label>
+      <fieldset>
+        <legend data-i18n="locLabel"></legend>
+        <button type="button" class="ghost" id="infoLocBtn" data-i18n="locBtn"></button>
+        <p class="hint" id="infoLocStatus"></p>
+        <iframe class="map" id="infoMap" title="Map" hidden loading="lazy" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe>
+      </fieldset>
+      <label class="fld"><span data-i18n="rel"></span>
+        <select name="rel">
+          <option value="self" data-i18n="r_self"></option>
+          <option value="parent" data-i18n="r_parent"></option>
+          <option value="child" data-i18n="r_child"></option>
+          <option value="spouse" data-i18n="r_spouse"></option>
+          <option value="other" data-i18n="r_other"></option>
+        </select>
+      </label>
+      <label class="fld"><span data-i18n="password"></span><input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <div class="meter"><i></i><i></i><i></i><i></i></div>
+      <div class="pw-line"><span><span data-i18n="pwStrength"></span>: <b class="pw-label"></b></span></div>
+      <label class="fld"><span data-i18n="passwordConfirm"></span><input name="confirm" type="password" autocomplete="new-password" maxlength="128" required></label>
+      <div class="pw-line"><span class="pw-match"></span></div>
+      <p class="err" id="infoError"></p>
+      <button class="btn" data-i18n="create"></button>
+    </form>
+  </section>
+
+  <!-- ============ 2c. Continue with email (register / sign in) ============ -->
+  <section class="view" id="view-emailreg">
+    <div class="card narrow">
+      <h2 data-i18n="emTitle"></h2>
+      <div class="seg">
+        <label><input type="radio" name="emailMode" value="register" checked><span data-i18n="regTab"></span></label>
+        <label><input type="radio" name="emailMode" value="login"><span data-i18n="siTab"></span></label>
+      </div>
+
+      <form id="emailForm" data-password-form novalidate>
+        <label class="fld"><span data-i18n="emailLabel"></span><input name="email" maxlength="254" type="email" dir="ltr" autocomplete="email" required></label>
+        <label class="fld"><span data-i18n="fullName"></span><input name="fullName" maxlength="80" autocomplete="name" required></label>
+        <label class="fld"><span data-i18n="phone"></span><input name="phone" maxlength="20" type="tel" dir="ltr" required></label>
+        <label class="fld"><span data-i18n="password"></span><input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <div class="meter"><i></i><i></i><i></i><i></i></div>
+        <div class="pw-line"><span><span data-i18n="pwStrength"></span>: <b class="pw-label"></b></span></div>
+        <label class="fld"><span data-i18n="passwordConfirm"></span><input name="confirm" type="password" autocomplete="new-password" maxlength="128" required></label>
+        <div class="pw-line"><span class="pw-match"></span></div>
+        <p class="err" id="emailError"></p>
+        <button class="btn" data-i18n="signUp"></button>
+      </form>
+
+      <form id="emailLoginForm" hidden novalidate>
+        <label class="fld"><span data-i18n="emailLabel"></span><input name="email" maxlength="254" type="email" dir="ltr" autocomplete="username" required></label>
+        <label class="fld"><span data-i18n="password"></span><input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="err" id="emailLoginError"></p>
+        <button class="btn" data-i18n="login"></button>
+      </form>
+
+      <button type="button" class="link" data-go="login" data-i18n="back"></button>
+    </div>
+  </section>
+
+  <!-- ============ 3. New request ============ -->
+  <section class="view" id="view-request">
+    <form class="card narrow" id="requestForm" novalidate>
+      <h2 data-i18n="reqTitle"></h2>
+
+      <label class="fld"><span data-i18n="pName"></span><input name="patientName" maxlength="80" required></label>
+      <div class="row">
+        <label class="fld"><span data-i18n="pAge"></span><input name="age" type="number" min="0" max="120" required></label>
+        <label class="fld"><span data-i18n="dob"></span><input name="dob" type="date" required></label>
+      </div>
+
+      <div class="seg">
+        <label><input type="radio" name="urgency" value="urgent" checked><span data-i18n="urgent"></span></label>
+        <label><input type="radio" name="urgency" value="h24"><span data-i18n="h24"></span></label>
+      </div>
+
+      <label class="fld"><span data-i18n="visitDate"></span><input name="date" type="date" required></label>
+
+      <!-- Nature of the visit: single select (the duplicate that used to sit below the GPS fieldset was removed) -->
+      <label class="fld"><span data-i18n="visitNature"></span>
+        <select name="visitType">
+          <option value="v_home" data-i18n="v_home"></option>
+          <option value="v_post" data-i18n="v_post"></option>
+          <option value="v_chronic" data-i18n="v_chronic"></option>
+          <option value="v_elder" data-i18n="v_elder"></option>
+          <option value="n_other" data-i18n="n_other"></option>
+        </select>
+      </label>
+
+      <fieldset>
+        <legend data-i18n="gps"></legend>
+        <button type="button" class="ghost" id="gpsButton" data-i18n="gpsBtn"></button>
+        <p class="hint" id="gpsStatus"></p>
+        <iframe class="map" id="requestMap" title="Map" hidden loading="lazy" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe>
+        <input name="addressNote" maxlength="200" data-i18n-ph="addrNote">
+      </fieldset>
+
+      <fieldset>
+        <legend data-i18n="needs"></legend>
+        <label class="chk"><input type="checkbox" name="need" value="n_cannula"><span data-i18n="n_cannula"></span></label>
+        <label class="chk"><input type="checkbox" name="need" value="n_iv"><span data-i18n="n_iv"></span></label>
+        <label class="chk"><input type="checkbox" name="need" value="n_urine"><span data-i18n="n_urine"></span></label>
+        <label class="chk"><input type="checkbox" name="need" value="n_other" id="otherNeedBox"><span data-i18n="n_other"></span></label>
+        <input name="otherNeed" maxlength="200" id="otherNeedText" hidden data-i18n-ph="otherDesc">
+      </fieldset>
+
+      <div class="price-box" id="priceBox" hidden>
+        <h4 data-i18n="costTitle"></h4>
+        <ul id="priceLines"></ul>
+        <div class="price-total"><span data-i18n="total"></span><b id="priceTotal"></b></div>
+      </div>
+
+      <fieldset>
+        <legend data-i18n="payTitle"></legend>
+        <label class="chk"><input type="radio" name="pay" value="cash" checked><span data-i18n="payCash"></span></label>
+        <label class="chk"><input type="radio" name="pay" value="card"><span data-i18n="payCard"></span></label>
+        <label class="chk"><input type="radio" name="pay" value="wallet"><span data-i18n="payWallet"></span></label>
+        <label class="fld" id="walletRow" hidden><span data-i18n="walletPhone"></span>
+          <input name="walletPhone" type="tel" inputmode="tel" dir="ltr" maxlength="20" autocomplete="tel">
+          <small class="hint" data-i18n="walletHint"></small>
+        </label>
+        <p class="hint" id="payHint"></p>
+      </fieldset>
+
+      <p class="err" id="requestError"></p>
+      <button class="btn" data-i18n="submit"></button>
+    </form>
+  </section>
+
+  <!-- ============ 4. My requests (status tracking) ============ -->
+  <section class="view" id="view-orders">
+    <div class="page-head">
+      <h2 data-i18n="ordersTitle"></h2>
+      <button class="btn" id="newRequestBtn" data-i18n="newRequest"></button>
+    </div>
+    <div id="orderList" class="list"></div>
+  </section>
+
+  <!-- ============ 5. Nurse registration ============ -->
+  <section class="view" id="view-nreg">
+    <form class="card narrow" id="nurseForm" data-password-form novalidate>
+      <h2 data-i18n="nrTitle"></h2>
+      <ol class="steps" id="nurseSteps"><li></li><li></li><li></li><li></li></ol>
+
+      <div class="step" data-step="1">
+        <label class="fld"><span data-i18n="fullName"></span><input name="name" maxlength="80" required></label>
+        <label class="fld"><span data-i18n="phone"></span><input name="phone" maxlength="20" type="tel" dir="ltr" required></label>
+        <label class="fld"><span data-i18n="password"></span><input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <div class="meter"><i></i><i></i><i></i><i></i></div>
+        <div class="pw-line"><span><span data-i18n="pwStrength"></span>: <b class="pw-label"></b></span></div>
+        <label class="fld"><span data-i18n="passwordConfirm"></span><input name="confirm" type="password" autocomplete="new-password" maxlength="128" required></label>
+        <div class="pw-line"><span class="pw-match"></span></div>
+      </div>
+
+      <div class="step" data-step="2" hidden>
+        <label class="drop"><input type="file" name="idFront" accept="image/*,.pdf"><b data-i18n="idFront"></b><small></small></label>
+        <label class="drop"><input type="file" name="idBack" accept="image/*,.pdf"><b data-i18n="idBack"></b><small></small></label>
+      </div>
+
+      <div class="step" data-step="3" hidden>
+        <label class="drop"><input type="file" name="license" accept="image/*,.pdf"><b data-i18n="license"></b><small></small></label>
+      </div>
+
+      <div class="step" data-step="4" hidden>
+        <label class="drop"><input type="file" name="crim" accept="image/*,.pdf"><b data-i18n="crim"></b><small></small></label>
+        <label class="fld"><span data-i18n="crimDate"></span><input name="crimDate" type="date"></label>
+        <p class="hint" data-i18n="crimHint"></p>
+      </div>
+
+      <p class="err" id="nurseError"></p>
+      <div class="row">
+        <button type="button" class="ghost" id="nurseBack" data-i18n="back"></button>
+        <button class="btn" id="nurseNext"></button>
+      </div>
+    </form>
+  </section>
+
+  <!-- ============ 6. Nurse inbox ============ -->
+  <section class="view" id="view-inbox">
+    <div class="banner" id="nurseBanner" hidden></div>
+    <h2 data-i18n="inbox"></h2>
+    <div id="inboxList" class="list"></div>
+  </section>
+
+  <!-- ============ 7. Admin sign-in ============ -->
+  <section class="view" id="view-adminlogin">
+    <form class="card narrow" id="adminForm" novalidate>
+      <h2 data-i18n="adminSignIn"></h2>
+      <label class="fld"><span data-i18n="username"></span><input name="username" maxlength="64" dir="ltr" autocomplete="username" required></label>
+      <label class="fld"><span data-i18n="password"></span><input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="button" class="link" id="goAdminForgot" data-i18n="forgotLink"></button>
+      <p class="err" id="adminError"></p>
+      <button class="btn" data-i18n="cont"></button>
+      <button type="button" class="link" data-go="login" data-i18n="back"></button>
+    </form>
+  </section>
+
+  <section class="view" id="view-admin">
+    <div class="page-head">
+      <h2 data-i18n="adminTitle"></h2>
+      <div class="head-actions">
+        <button class="ghost" id="goAccount" data-i18n="accountSettings"></button>
+        <button class="btn" id="goAddAdmin" data-i18n="addAdmin"></button>
+      </div>
+    </div>
+    <div class="stats" id="adminStats"></div>
+    <div class="seg">
+      <label><input type="radio" name="adminTab" value="requests" checked><span data-i18n="tabReqs"></span></label>
+      <label><input type="radio" name="adminTab" value="nurses"><span data-i18n="tabNurses"></span></label>
+      <label><input type="radio" name="adminTab" value="admins"><span data-i18n="adminsTab"></span></label>
+    </div>
+    <div class="tablewrap"><table id="adminTable"></table></div>
+  </section>
+
+  <!-- ============ Admin: account settings ============ -->
+  <section class="view" id="view-adminaccount">
+    <div class="page-head">
+      <h2 data-i18n="accountSettings"></h2>
+      <button class="ghost" data-go="admin" data-i18n="back"></button>
+    </div>
+    <div class="cols-2">
+      <form class="card" id="usernameForm" novalidate>
+        <h3 data-i18n="changeUsername"></h3>
+        <p class="hint"><span data-i18n="currentUsernameIs"></span>: <b id="currentUsername" dir="ltr"></b></p>
+        <label class="fld"><span data-i18n="newUsername"></span><input name="username" maxlength="32" autocomplete="username" dir="ltr" required></label>
+        <label class="fld"><span data-i18n="currentPassword"></span><input name="current" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <p class="err" id="usernameError"></p>
+        <button class="btn" data-i18n="saveUsername"></button>
+      </form>
+
+      <form class="card" id="phoneForm" novalidate>
+        <h3 data-i18n="recoveryPhone"></h3>
+        <p class="hint"><span data-i18n="currentPhoneIs"></span>: <b id="currentPhone" dir="ltr"></b></p>
+        <p class="hint" data-i18n="recoveryHint"></p>
+        <label class="fld"><span data-i18n="recoveryPhone"></span><input name="phone" type="tel" maxlength="20" dir="ltr" autocomplete="tel" required></label>
+        <label class="fld"><span data-i18n="currentPassword"></span><input name="current" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <p class="err" id="phoneError"></p>
+        <button class="btn" data-i18n="savePhone"></button>
+      </form>
+
+      <form class="card" id="passwordForm" data-password-form novalidate>
+        <h3 data-i18n="changePassword"></h3>
+        <label class="fld"><span data-i18n="currentPassword"></span><input name="current" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <label class="fld"><span data-i18n="newPassword"></span><input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <div class="meter"><i></i><i></i><i></i><i></i></div>
+        <div class="pw-line"><span><span data-i18n="pwStrength"></span>: <b class="pw-label"></b></span></div>
+        <label class="fld"><span data-i18n="passwordConfirm"></span><input name="confirm" type="password" autocomplete="new-password" maxlength="128" required></label>
+        <div class="pw-line"><span class="pw-match"></span></div>
+        <p class="err" id="passwordError"></p>
+        <button class="btn" data-i18n="savePassword"></button>
+      </form>
+    </div>
+  </section>
+
+  <!-- ============ Admin: add a new administrator ============ -->
+  <section class="view" id="view-adminadd">
+    <form class="card narrow" id="adminAddForm" data-password-form novalidate>
+      <h2 data-i18n="adminAddTitle"></h2>
+      <label class="fld"><span data-i18n="fullName"></span><input name="fullName" maxlength="80" autocomplete="off" required></label>
+      <label class="fld"><span data-i18n="phone"></span><input name="phone" type="tel" maxlength="20" dir="ltr" autocomplete="off" required></label>
+      <label class="fld"><span data-i18n="dob"></span><input name="dob" type="date" required></label>
+      <label class="fld"><span data-i18n="password"></span><input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <div class="meter"><i></i><i></i><i></i><i></i></div>
+      <div class="pw-line"><span><span data-i18n="pwStrength"></span>: <b class="pw-label"></b></span></div>
+      <label class="fld"><span data-i18n="passwordConfirm"></span><input name="confirm" type="password" autocomplete="new-password" maxlength="128" required></label>
+      <div class="pw-line"><span class="pw-match"></span></div>
+      <p class="err" id="adminAddError"></p>
+      <button class="btn" data-i18n="addAdmin"></button>
+      <button type="button" class="link" data-go="admin" data-i18n="back"></button>
+    </form>
+  </section>
+
+</main>
+
+<!-- ============ Side menu (right edge) ============ -->
+<div id="scrim"></div>
+<aside id="drawer" aria-hidden="true" aria-label="Menu">
+  <button class="icon close" id="drawerClose" aria-label="Close">✕</button>
+
+  <div class="prof">
+    <label class="avatar" id="avatar">
+      <input type="file" id="photoInput" accept="image/*" hidden>
+      <span id="avatarText"></span>
+    </label>
+    <div>
+      <b id="profileName"></b>
+      <small id="profileLogin" dir="ltr"></small>
+    </div>
+  </div>
+
+  <section class="menu-section">
+    <h4 id="requestsTitle"></h4>
+    <div id="drawerRequests" class="mini-list"></div>
+    <div class="menu-actions" id="drawerActions">
+      <button class="ghost" data-action="orders" data-for="client" data-i18n="viewAll"></button>
+      <button class="btn" data-action="newRequest" data-for="client" data-i18n="newRequest"></button>
+      <button class="btn" data-action="inbox" data-for="nurse" data-i18n="inbox"></button>
+      <button class="ghost" data-action="shareLocation" data-for="nurse" data-i18n="gpsBtn"></button>
+    </div>
+  </section>
+
+  <nav class="menu-nav" id="drawerNav">
+    <button data-action="layout" id="layoutToggle" aria-expanded="false">🧩 <span class="grow" data-i18n="layout"></span><span class="chev">▾</span></button>
+    <div class="settings-panel" id="layoutPanel" hidden>
+      <div class="seg">
+        <label><input type="radio" name="density" value="comfortable" checked><span data-i18n="comfy"></span></label>
+        <label><input type="radio" name="density" value="compact"><span data-i18n="compact"></span></label>
+      </div>
+    </div>
+
+    <button data-action="settings" id="settingsToggle" aria-expanded="false">⚙️ <span class="grow" data-i18n="settings"></span><span class="chev">▾</span></button>
+    <div class="settings-panel" id="settingsPanel" hidden>
+      <label class="fld"><span data-i18n="language"></span><select id="drawerLang"></select></label>
+      <a href="tel:01062422659" id="supportLink">📞 <span data-i18n="support"></span> · 01062422659</a>
+      <div class="swrow"><span data-i18n="darkMode"></span><label class="sw"><input type="checkbox" id="darkToggle"><i></i></label></div>
+      <div class="swrow"><span data-i18n="soundEffects"></span><label class="sw"><input type="checkbox" id="soundToggle"><i></i></label></div>
+    </div>
+  </nav>
+
+  <button class="ghost wide logout-btn" id="drawerLogout" data-i18n="logout"></button>
+</aside>
+
+<!-- ============ Location permission prompt (shown when registering) ============ -->
+<dialog id="geoDialog">
+  <div class="pin">📍</div>
+  <h3 data-i18n="geoTitle"></h3>
+  <p data-i18n="geoText"></p>
+  <div class="dlg-actions">
+    <button class="ghost" id="geoSkip" data-i18n="notNow"></button>
+    <button class="btn" id="geoAllow" data-i18n="allow"></button>
+  </div>
+</dialog>
+
+<!-- ============ Nurse: prompt to enable GPS for zone dispatch ============ -->
+<dialog id="nurseGeoDialog">
+  <div class="pin">📍</div>
+  <h3 data-i18n="nurseGeoTitle"></h3>
+  <p data-i18n="nurseGeoText"></p>
+  <div class="dlg-actions">
+    <button class="ghost" id="nurseGeoSkip" data-i18n="notNow"></button>
+    <button class="btn" id="nurseGeoAllow" data-i18n="allow"></button>
+  </div>
+</dialog>
+
+<!-- Simulated online checkout: no real card or wallet data is collected -->
+<dialog id="payDialog">
+  <div class="pin">💳</div>
+  <h3 data-i18n="payDialogTitle"></h3>
+  <p><b id="payAmount"></b> · <span id="payMethodLabel"></span></p>
+  <p class="hint" data-i18n="payDialogText"></p>
+  <div class="dlg-actions">
+    <button class="ghost" id="payCancel" data-i18n="notNow"></button>
+    <button class="btn" id="payConfirm" data-i18n="payNow"></button>
+  </div>
+</dialog>
+
+<!-- Admin: request / applicant details -->
+<dialog id="detailDialog" class="wide">
+  <h3 id="detailTitle"></h3>
+  <div id="detailBody"></div>
+  <div class="dlg-actions" id="detailActions"></div>
+</dialog>
+
+<!-- Order details for the patient -->
+<dialog id="orderDialog" class="wide">
+  <h3 data-i18n="orderDetailsTitle"></h3>
+  <p class="hint" id="orderIntro" hidden data-i18n="orderSentIntro"></p>
+  <div id="orderBody"></div>
+  <div class="dlg-actions" id="orderActions">
+    <button class="ghost" data-order-action="close" data-i18n="close"></button>
+    <button class="ghost" data-order-action="copy" data-i18n="copyDetails"></button>
+    <button class="ghost" data-order-action="share" id="orderShare" hidden data-i18n="shareDetails"></button>
+    <a class="btn" id="orderSms" data-i18n="smsDetails"></a>
+  </div>
+</dialog>
+
+<div id="toast" role="status"></div>
+
+<!-- geo.js must load before app.js: it provides TNNGeo used by normalizeDb() at load time.
+     hash-password.js is a Node-only tool — do NOT load it here. -->
+<script src="geo.js"></script>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+<script src="api-bridge.js"></script>
+</body>
+</html>
